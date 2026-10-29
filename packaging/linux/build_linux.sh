@@ -35,7 +35,7 @@ pack() {   # pack <tür> <dosya> <kategori> <bağımlılıklar…>
   type=$1; file=$2; cat=$3; shift 3
   deps=""; for d in "$@"; do deps="$deps -d $d"; done
   # shellcheck disable=SC2086
-  fpm -s dir -n anarcocad -v "$VER" --license GPL-3.0-or-later --maintainer "$MAINTAINER" --url "$URL" \
+  fpm -s dir -n anarcocad -v "$VER" --license GPL-3.0-or-later --maintainer "$MAINTAINER" --vendor "BFK Medya" --url "$URL" \
       --architecture x86_64 -C "$ROOT" --description "$DESC" -t "$type" -p "$file" --category "$cat" $deps .
 }
 # Qt'nin xcb eklentisinin istediği sistem kütüphaneleri
