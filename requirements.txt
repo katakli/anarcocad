@@ -1,0 +1,6 @@
+ezdxf
+PySide6
+shapely
+pillow
+numpy
+matplotlib

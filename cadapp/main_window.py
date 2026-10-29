@@ -1,0 +1,779 @@
+import shutil
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QEventLoop, QSize, Qt, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QKeySequence
+from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QLabel, QMainWindow,
+                               QMessageBox, QTabBar, QToolBar, QVBoxLayout, QWidget)
+
+from . import aliasconfig, icons, oda, options
+from .options import OptionsDialog
+from .aliasconfig import AliasDialog
+from .cmdline import CommandLine
+from .document import CACHE_MIN_SECONDS, CadDocument
+from .dimdialog import DimDialog
+from .editor import Editor
+from .layers import LayerPanel
+from .linetypedialog import LinetypeDialog
+from .propbar import PropBar
+from .attribs import AttdefDialog, AttribDialog
+from .textdialog import StyleDialog, TextDialog
+from .printdialog import PICK, PrintDialog
+from .printing import PrintSettings
+from .view import CadView
+
+DIM_TOOLS = (("&Lineer (yatay/dikey, zincirli)  (DLI)", "dim"), ("&Hizalı  (DAL)", "dimaligned"),
+             ("&Yarıçap  (DRA)", "dimradius"), ("&Çap  (DDI)", "dimdiameter"), ("&Açı  (DAN)", "dimangular"), ("&Taban çizgili  (DBA)", "dimbaseline"))
+
+MODIFY_TOOLS = (("&Taşı  (M)", "move"), ("&Kopyala  (CO)", "copy"), ("&Döndür  (RO)", "rotate"),
+                ("Öl&çekle  (SC)", "scale"), ("&Aynala  (MI)", "mirror"), ("&Ötele  (O)", "offset"),
+                ("K&ırp  (TR)", "trim"), ("&Uzat  (EX)", "extend"), ("&Parçala  (X)", "explode"),
+                ("&Gerdir  (S)", "stretch"), ("Köşe yuvar&la  (F)", "fillet"), ("Pa&h  (CHA)", "chamfer"),
+                ("&Dizi  (AR)", "array"), ("Ko&par  (BR)", "break"), ("&Birleştir  (J)", "join"), ("Özellik a&ktar  (MA)", "matchprop"))
+
+OPEN_FILTER = "Çizim dosyaları (*.dwg *.dxf);;Tüm dosyalar (*)"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        aliasconfig.load()                       # kullanıcı kısayolları
+        self.cad = None
+        self.editor = None
+        self.view = CadView()
+        self.cmd = CommandLine()
+        box = QWidget()
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.view, 1)
+        self.tabs = QTabBar()
+        self.tabs.setShape(QTabBar.RoundedSouth)
+        self.tabs.setExpanding(False)
+        self.tabs.setDrawBase(False)
+        self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabs.customContextMenuRequested.connect(self._tab_menu)
+        lay.addWidget(self.tabs)
+        lay.addWidget(self.cmd)
+        self.setCentralWidget(box)
+        self.view.typed.connect(self.cmd.focus_with)
+        self.cmd.edit.space_enter = lambda: not (self.editor and self.editor.tool and self.editor.tool.text_input)
+        self.cmd.submitted.connect(self._submitted)
+        self.cmd.escaped.connect(self._escaped)
+        self.layer_box = QComboBox()
+        self.layer_box.setMinimumWidth(180)
+        self.layer_box.activated.connect(lambda _i: self.editor and self._layer_picked(self.layer_box.currentText()))
+        self.layers = LayerPanel()
+        self.layers.setMinimumWidth(390)
+        self.layers.layerEdited.connect(self._layers_edited)
+        self.layers.layerCurrent.connect(self._set_current_layer)
+        self.layers.used = self._layer_used
+        self.props = PropBar(self)
+        self.props.moreLinetypes.connect(lambda: self._dialog("linetypes"))
+        dock = QDockWidget("Katmanlar", self)
+        dock.setWidget(self.layers)
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.coord = QLabel("X: –   Y: –")
+        self.statusBar().addPermanentWidget(self.coord)
+        self.oda_label = QLabel()
+        self.oda_label.setCursor(Qt.PointingHandCursor)
+        self.oda_label.mousePressEvent = lambda _e: self._oda_dialog()
+        self.statusBar().addPermanentWidget(self.oda_label)
+        self.view.cursorMoved.connect(lambda x, y: self.coord.setText(f"X: {x:,.2f}   Y: {y:,.2f}"))
+        self.layers.layerToggled.connect(self._layer_toggled)
+        self._menus()
+        self._toolbar()
+        self.resize(1280, 800)
+        self.load(CadDocument.new())
+
+    # ---- menü ----
+    def _act(self, menu, text, slot, key=None):
+        a = QAction(text, self)
+        if key:
+            a.setShortcut(QKeySequence(key))
+        a.triggered.connect(slot)
+        menu.addAction(a)
+        return a
+
+    def _menus(self):
+        m = self.menuBar().addMenu("&Dosya")
+        self._act(m, "&Yeni", self.on_new, QKeySequence.New)
+        self._act(m, "&Aç…", self.on_open, QKeySequence.Open)
+        m.addSeparator()
+        self._act(m, "&Kaydet", self.on_save, QKeySequence.Save)
+        self._act(m, "&Farklı kaydet…", self.on_save_as, QKeySequence.SaveAs)
+        m.addSeparator()
+        self._act(m, "DWG &desteği (ODA)…", self._oda_dialog)
+        self._act(m, "&Yazdır…", self._print, QKeySequence.Print)
+        m.addSeparator()
+        self._act(m, "Çı&k", self.close, QKeySequence.Quit)
+        d = self.menuBar().addMenu("&Düzenle")
+        self._act(d, "&Geri al", lambda: self.editor.undo(), QKeySequence.Undo)
+        self._act(d, "&Yinele", lambda: self.editor.redo(), QKeySequence.Redo)
+        d.addSeparator()
+        self._act(d, "&Hepsini seç", self._select_all, QKeySequence.SelectAll)
+        self._act(d, "Seçili &sil", lambda: self.editor.start_tool("erase"))
+        c = self.menuBar().addMenu("&Çiz")
+        for name, cmd in (("Ç&izgi", "line"), ("&Polilin", "pline"), ("&Dikdörtgen", "rect"),
+                          ("D&aire", "circle"), ("&Yay (3 nokta)", "arc"),
+                          ("Ço&kgen  (POL)", "polygon"), ("&Elips  (EL)", "ellipse"), ("&Nokta  (PO)", "point"), ("&Tarama  (H)", "hatch"), ("&Spline  (SPL)", "spline"), ("Le&ader  (LE)", "leader"), ("&Yardımcı doğru  (XL)", "xline"), ("&Işın  (RAY)", "ray")):
+            self._act(c, name, lambda _=False, k=cmd: self.editor.start_tool(k))
+        c.addSeparator()
+        self._act(c, "&Yazı (tek satır)  (DT)", lambda: self.editor.start_tool("text"))
+        self._act(c, "Çok satırlı &yazı  (MT)", lambda: self.editor.start_tool("mtext"))
+        mm = self.menuBar().addMenu("&Değiştir")
+        for name, cmd in MODIFY_TOOLS:
+            self._act(mm, name, lambda _=False, k=cmd: self.editor.start_tool(k))
+        mm.addSeparator()
+        self._act(mm, "Yazıyı dü&zenle  (DDEDIT)", lambda: self.editor.start_tool("textedit"))
+        om = self.menuBar().addMenu("Ö&lçü")
+        for name, cmd in DIM_TOOLS:
+            self._act(om, name, lambda _=False, k=cmd: self.editor.start_tool(k))
+        om.addSeparator()
+        self._act(om, "Ölçü &ayarları…", self._dim_settings)
+        qm = self.menuBar().addMenu("&Sorgu")
+        for name, cmd in (("&Mesafe  (DI)", "dist"), ("&Alan  (AA)", "area"), ("&Nesne bilgisi  (LI)", "list"), ("&Koordinat  (ID)", "id")):
+            self._act(qm, name, lambda _=False, k=cmd: self.editor.start_tool(k))
+        fm = self.menuBar().addMenu("Bi&çim")
+        self._act(fm, "&Yazı stilleri…", lambda: self._dialog("textstyle"))
+        self._act(fm, "&Çizgi tipleri…", lambda: self._dialog("linetypes"))
+        self._act(fm, "&Komut kısayolları…", lambda: AliasDialog(self).exec())
+        self._act(fm, "&Seçenekler…  (OP)", lambda: self._dialog("options"))
+        self.act_lw = self._act(fm, "Çizgi &kalınlığını ekranda göster", lambda checked: self.view.set_lw_display(checked))
+        self.act_lw.setCheckable(True)
+        self.act_lw.setChecked(self.view.lw_display)
+        bm = self.menuBar().addMenu("&Blok")
+        self._act(bm, "Blok &oluştur", lambda: self.editor.start_tool("block"))
+        self._act(bm, "Blok &ekle", lambda: self.editor.start_tool("insert"))
+        bm.addSeparator()
+        self._act(bm, "&Nitelik tanımla  (ATT)", lambda: self.editor.start_tool("attdef"))
+        self._act(bm, "Nitelikleri blokla e&şitle  (ATTSYNC)", lambda: self.editor.start_tool("attsync"))
+        self._act(bm, "Nitelikleri / yazıyı dü&zenle  (ATE)", lambda: self.editor.start_tool("textedit"))
+        self.snap_acts = {}
+        sm = self.menuBar().addMenu("&Yakalama")
+        from . import snapmarks
+        for kind in snapmarks.KINDS:
+            a = self._act(sm, f"{snapmarks.NAMES[kind]}  ({snapmarks.TOKENS[kind]})", lambda checked, k=kind: self._snap_kind(k, checked))
+            a.setIcon(snapmarks.icon(kind))
+            a.setCheckable(True)
+            a.setChecked(kind in options.DEFAULT_KINDS)
+            self.snap_acts[kind] = a
+        sm.addSeparator()
+        self._act(sm, "Hepsini seç", lambda: self._snap_all(True))
+        self._act(sm, "Hiçbirini seçme", lambda: self._snap_all(False))
+        one = sm.addMenu("Bir sonraki nokta için (tek seferlik)")
+        for kind in snapmarks.KINDS:
+            a = self._act(one, f"{snapmarks.NAMES[kind]}  ({snapmarks.TOKENS[kind]})", lambda _=False, k=kind: self.editor.set_snap_override(k) if self.editor.tool else None)
+            a.setIcon(snapmarks.icon(kind))
+        sm.addSeparator()
+        self._act(sm, "Yakalama &ayarları…", lambda: OptionsDialog(self, "Yakalama").exec())
+        v = self.menuBar().addMenu("&Görünüm")
+        self._act(v, "Tümünü &sığdır", self.view.fit, "F")
+        self._act(v, "&Pencere yakınlaştır  (ZW)", lambda: self.editor.start_tool("zoomwin"))
+        self._act(v, "Ö&nceki görünüm  (ZP)", lambda: self.editor.run_command("zoomprev"))
+        cs = v.addMenu("&İmleç boyutu")
+        grp = QActionGroup(self)
+        for pct in (5, 25, 50, 100):
+            a = self._act(cs, f"%{pct}", lambda _=False, p=pct: self.view.set_cross(p))
+            a.setCheckable(True)
+            a.setChecked(pct == self.view.cross_pct)
+            grp.addAction(a)
+        for text, attr, key in (("Nesne &yakalama", "osnap", "F3"), ("&Ortho", "ortho", "F8")):
+            a = self._act(v, text, lambda checked, at=attr: setattr(self.editor, at, checked), key)
+            a.setCheckable(True)
+            a.setChecked(attr == "osnap")
+            setattr(self, "act_" + attr, a)
+
+    def _ico(self, tb, name, tip, fn):
+        """Araç çubuğuna simgeli düğme (yazısız; ipucunda ad ve komut)."""
+        act = tb.addAction(icons.icon(name), tip, fn)
+        act.setToolTip(tip)
+        return act
+
+    def _toolbar(self):
+        tb = QToolBar("Araçlar")
+        tb.setMovable(False)
+        tb.setIconSize(QSize(24, 24))
+        tb.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        self.addToolBar(tb)
+        self.pan_act = self._ico(tb, "pan", "Kaydır  (P)\nSol tuşla sürükle; Esc / Enter / sağ tık: çık. Her zaman: Ctrl + sol tuş ya da orta tuş",
+                                 lambda: self.view.set_pan_mode(not self.view._pan_mode))
+        self.pan_act.setCheckable(True)
+        self.view.panModeChanged.connect(self.pan_act.setChecked)
+        self._ico(tb, "fit", "Sığdır  (Z)", self.view.fit)
+        self._ico(tb, "print", "Yazdır  (Ctrl+P)", self._print)
+        tb.addSeparator()
+        for name, icon, cmd in (("Çizgi  (L)", "line", "line"), ("Polilin  (PL)", "pline", "pline"), ("Dikdörtgen  (REC)", "rect", "rect"),
+                                ("Daire  (C)", "circle", "circle"), ("Yay  (A)", "arc", "arc"),
+                                ("Çokgen  (POL)", "polygon", "polygon"), ("Elips  (EL)", "ellipse", "ellipse"), ("Tarama  (H)", "hatch", "hatch"), ("Spline  (SPL)", "spline", "spline"), ("Leader  (LE)", "leader", "leader"), ("Yardımcı doğru  (XL)", "xline", "xline")):
+            self._ico(tb, icon, name, lambda k=cmd: self.editor.start_tool(k))
+        tb.addSeparator()
+        for name, cmd in MODIFY_TOOLS:
+            self._ico(tb, cmd, name.replace("&", ""), lambda k=cmd: self.editor.start_tool(k))
+        self._ico(tb, "erase", "Sil  (Delete)", lambda: self.editor.start_tool("erase"))
+        tb.addSeparator()
+        for name, cmd in (("Ölçü  (DLI)", "dim"), ("Hizalı ölçü  (DAL)", "dimaligned"), ("Yarıçap ölçüsü  (DRA)", "dimradius"),
+                          ("Çap ölçüsü  (DDI)", "dimdiameter"), ("Açı ölçüsü  (DAN)", "dimangular"), ("Taban ölçü  (DBA)", "dimbaseline")):
+            self._ico(tb, cmd, name, lambda k=cmd: self.editor.start_tool(k))
+        self._ico(tb, "dimsettings", "Ölçü ayarları", self._dim_settings)
+        tb.addSeparator()
+        self._ico(tb, "block", "Blok oluştur  (B)", lambda: self.editor.start_tool("block"))
+        self._ico(tb, "insert", "Blok ekle  (I)", lambda: self.editor.start_tool("insert"))
+        tb.addSeparator()
+        self._ico(tb, "undo", "Geri al  (Ctrl+Z)", lambda: self.editor.undo())
+        self._ico(tb, "redo", "Yinele  (Ctrl+Y)", lambda: self.editor.redo())
+        self.main_toolbar = tb
+        self.addToolBarBreak()
+        pb = self.addToolBar("Özellikler")
+        pb.setMovable(False)
+        pb.setIconSize(QSize(24, 24))
+        pb.setToolButtonStyle(Qt.ToolButtonIconOnly)
+        pb.addWidget(QLabel(" Katman: "))
+        pb.addWidget(self.layer_box)
+        pb.addSeparator()
+        pb.addWidget(QLabel(" Özellikler: "))
+        pb.addWidget(self.props)
+        pb.addSeparator()
+        self._ico(pb, "text", "Tek satır yazı  (DT)", lambda: self.editor.start_tool("text"))
+        self._ico(pb, "mtext", "Çok satırlı yazı  (MT)", lambda: self.editor.start_tool("mtext"))
+        self._ico(pb, "attdef", "Blok niteliği tanımla  (ATT)", lambda: self.editor.start_tool("attdef"))
+        self._ico(pb, "textstyle", "Yazı stilleri  (ST)", lambda: self._dialog("textstyle"))
+        self._ico(pb, "linetypes", "Çizgi tipleri  (LT)", lambda: self._dialog("linetypes"))
+
+    def _print(self):
+        if getattr(self, "print_cfg", None) is None or self.print_cfg_doc is not self.cad:
+            self.print_cfg, self.print_cfg_doc = PrintSettings(self.editor.dim.unit), self.cad
+        s = self.print_cfg
+        if self.view.layout_name:
+            PrintDialog(self, s, self.view.layout_name).exec()
+            return
+        if PrintDialog(self, s).exec() == PICK:
+            def picked(win):
+                s.window, s.area = win, "window"
+                QTimer.singleShot(0, self._print)
+            self.editor.print_window_cb = picked
+            self.editor.start_tool("printwin")
+
+    def _layer_picked(self, name):
+        """Nesne seçiliyse seçili nesnelerin katmanını değiştirir (AutoCAD gibi); seçim yoksa geçerli katmanı seçer."""
+        ed = self.editor
+        sel = [e for e in ed.selection if e.is_alive and e.dxf.get("layer", "0") != name]
+        if ed.selection:
+            if sel:
+                ed.set_props(sel, layer=name)
+            self._sync_layer_box()
+        else:
+            self._set_current_layer(name)
+
+    def _sync_layer_box(self):
+        ed = self.editor
+        if ed is None:
+            return
+        sel = [e for e in ed.selection if e.is_alive]
+        layers = {e.dxf.get("layer", "0") for e in sel}
+        if not sel:
+            self.layer_box.setCurrentText(ed.layer)
+        elif len(layers) == 1:
+            self.layer_box.setCurrentText(layers.pop())
+        else:
+            self.layer_box.setCurrentIndex(-1)
+
+    def _set_current_layer(self, name):
+        if self.editor and name in self.cad.doc.layers:
+            self.editor.layer = name
+            self.layer_box.setCurrentText(name)
+            self.layers.load(self.cad.doc, name)
+
+    def _layer_used(self, name):
+        doc = self.cad.doc
+        return any(e.dxf.get("layer", "0") == name for c in (*doc.layouts, *doc.blocks) for e in c)
+
+    def _layers_edited(self):
+        self.layers.load(self.cad.doc, self.editor.layer)
+        self.cad.modified = True
+        self._title()
+        self._fill_layers()
+        self.props.refill()
+        self.view.render_doc(self.cad.doc)
+
+    def _dialog(self, kind):
+        ed = self.editor
+        if kind == "textstyle":
+            d = StyleDialog(self, ed)
+            if d.exec() and d.changed:
+                self.cad.modified = True
+                self._title()
+                self.view.render_doc(self.cad.doc)
+        elif kind == "linetypes":
+            before = float(self.cad.doc.header.get("$LTSCALE", 1.0)), len(self.cad.doc.linetypes)
+            dlg = LinetypeDialog(self, ed)
+            dlg.scaleApplied.connect(lambda: self.view.render_doc(self.cad.doc))
+            if dlg.exec() or len(self.cad.doc.linetypes) != before[1]:
+                self.cad.modified = True
+                self._title()
+                self.props.refill()
+                self.view.render_doc(self.cad.doc)
+        elif kind == "options":
+            from .options import OptionsDialog
+            OptionsDialog(self).exec()
+        elif kind == "hatch_dialog":
+            from .drawmore import HatchDialog
+            if not HatchDialog(self, ed).exec():
+                ed.end_tool()
+            else:
+                ed.toolChanged.emit()
+        elif kind == "mtext" and ed.pending is not None:
+            TextDialog(self, ed, box=ed.pending).exec()
+            ed.pending = None
+        elif kind == "textedit_dialog" and ed.pending is not None:
+            e, ed.pending = ed.pending, None
+            if e.dxftype() == "INSERT":
+                self._edit_attribs(e)
+            elif e.dxftype() == "ATTDEF":
+                self._edit_attdef(e)
+            else:
+                TextDialog(self, ed, entity=e).exec()
+        elif kind == "attribs_insert" and ed.pending is not None:
+            _k, kw, defs = ed.pending
+            ed.pending = None
+            d = AttribDialog(self, f"“{kw['name']}” nitelikleri", [(a.dxf.tag, a.dxf.get("prompt") or a.dxf.tag, a.dxf.get("text", "")) for a in defs])
+            if d.exec():
+                ed.create("insert", attribs=d.values(), **kw)
+
+    def _edit_attribs(self, e):
+        ed = self.editor
+        items = [(a.dxf.tag, a.dxf.tag, a.dxf.get("text", "")) for a in e.attribs]
+        d = AttribDialog(self, f"“{e.dxf.name}” nitelikleri", items)
+        if d.exec():
+            vals = d.values()
+            n = e.copy()
+            for a in n.attribs:
+                if a.dxf.tag in vals:
+                    a.dxf.text = vals[a.dxf.tag]
+            ed.replace([e], [n])
+
+    def _edit_attdef(self, e):
+        d = AttdefDialog(self, e)
+        if d.exec():
+            n = e.copy()
+            n.dxf.tag, n.dxf.prompt, n.dxf.text, n.dxf.height = d.tag.text().strip().upper(), d.prompt.text(), d.default.text(), d.height.value()
+            self.editor.replace([e], [n])
+
+    def _dim_settings(self):
+        DimDialog(self.editor, self).exec()
+
+    def _snap_all(self, on):
+        for k, a in self.snap_acts.items():
+            a.setChecked(on)
+            self._snap_kind(k, on)
+
+    def _snap_kind(self, kind, on):
+        (self.editor.snap_kinds.add if on else self.editor.snap_kinds.discard)(kind)
+
+    def _escaped(self):
+        self.editor.cancel()
+        self.cmd.set_prompt(self.editor.prompt())
+        self.view._band = None
+        self.view.viewport().update()
+
+    def _fill_tabs(self):
+        self.tabs.blockSignals(True)
+        while self.tabs.count():
+            self.tabs.removeTab(0)
+        names = [n for n in self.cad.doc.layouts.names_in_taborder()]
+        for n in names:
+            self.tabs.addTab(n)
+        self.tabs.blockSignals(False)
+        self.tabs.addTab("+")                      # yeni düzen
+        self.tabs.setTabToolTip(self.tabs.count() - 1, "Yeni düzen")
+        self.tabs.setVisible(True)
+        self.tabs.setCurrentIndex(names.index("Model") if "Model" in names else 0)
+
+    def _tab_changed(self, i):
+        if i < 0 or not self.cad:
+            return
+        name = self.tabs.tabText(i)
+        if name == "+" and i == self.tabs.count() - 1:
+            self._layout_new()
+            return
+        if self.editor:
+            self.editor.cancel()
+        if name == "Model":
+            self.view.show_layout(None)
+            self._use_editor(self.model_editor)
+            self.cmd.set_prompt("Komut:")
+            self.statusBar().showMessage("")
+            return
+        if self.view.layout_name is None:           # modelden geliniyorsa: yeni pencerelerde gösterilecek model alanı
+            r = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
+            self.model_editor.model_box = (r.left(), r.top(), r.right(), r.bottom())
+        self.view.show_layout(name)
+        led = self._layout_editor(name)
+        led.model_box = self.model_editor.model_box
+        self._use_editor(led)
+        self.cmd.set_prompt("Komut:")
+        self.statusBar().showMessage(f"Düzen “{name}”: PENCERE ile model penceresi ekleyin, PENOLCEK ile ölçeği değiştirin; çizim araçları kâğıt üzerinde çalışır.", 8000)
+
+    def _tab_menu(self, pos):
+        from PySide6.QtWidgets import QMenu
+        i = self.tabs.tabAt(pos)
+        name = self.tabs.tabText(i) if i >= 0 else ""
+        m = QMenu(self)
+        m.addAction("Yeni düzen…", self._layout_new)
+        if name and name not in ("Model", "+"):
+            m.addAction("Sayfa ayarları…", lambda: self._layout_setup(name))
+            m.addAction("Yeniden adlandır…", lambda: self._layout_rename(name))
+            m.addAction("Sil", lambda: self._layout_delete(name))
+        m.exec(self.tabs.mapToGlobal(pos))
+
+    def _layout_names(self):
+        return [n for n in self.cad.doc.layouts.names_in_taborder()]
+
+    def _select_tab(self, name):
+        self._fill_tabs()
+        names = self._layout_names()
+        if name in names:
+            self.tabs.setCurrentIndex(names.index(name))
+
+    def _layouts_changed(self, select=None):
+        """Düzen yapısı değişti (işlem ya da geri al/yinele): düzen editörleri atılır, sekmeler yenilenir."""
+        self.layout_editors.clear()
+        self.cad.modified = True
+        self._title()
+        self.view.show_layout(None)
+        self._use_editor(self.model_editor)
+        self._select_tab(select if select in self._layout_names() else "Model")
+
+    def _layout_op(self, do, undo, select_after=None, select_undo=None):
+        """Geri alınabilir düzen işlemi: do() uygulanır; model editörünün geri al yığınına işlenir."""
+        do()
+        self.model_editor.push_hook(lambda: (undo(), self._layouts_changed(select_undo)), lambda: (do(), self._layouts_changed(select_after)))
+        self._layouts_changed(select_after)
+
+    def _layout_new(self):
+        from . import layouts, printing
+        from .layoutdialog import LayoutDialog
+        self.tabs.blockSignals(True)
+        self.tabs.setCurrentIndex(max(self.tabs.count() - 2, 0))
+        self.tabs.blockSignals(False)
+        n = len([x for x in self._layout_names() if x != "Model"]) + 1
+        d = LayoutDialog(self, self._layout_names(), name=f"Düzen{n}", paper="A3")
+        if not d.exec():
+            self._select_tab(self.tabs.tabText(self.tabs.currentIndex()))
+            return
+        name, paper, landscape, scale = d.result_values()
+        doc, box = self.cad.doc, printing.extents(self.model_editor)
+        state = {}
+
+        def do():
+            if "snap" in state:
+                layouts.restore_layout(doc, name, state["snap"])
+            else:
+                state["snap"] = layouts.snapshot(layouts.new_layout(doc, name, paper, landscape, box, scale))
+
+        self._layout_op(do, lambda: doc.layouts.delete(name), name, None)
+
+    def _layout_setup(self, name):
+        from . import layouts, printing
+        from .layoutdialog import LayoutDialog, current_paper
+        doc = self.cad.doc
+        lo = doc.layouts.get(name)
+        paper, landscape = current_paper(lo)
+        d = LayoutDialog(self, self._layout_names(), name=name, paper=paper, landscape=landscape, creating=False)
+        d.name.setEnabled(False)
+        if not d.exec():
+            return
+        _n, paper, landscape, scale = d.result_values()
+        w, h = layouts.PAPERS[paper]
+        if landscape != (w >= h):
+            w, h = h, w
+        before = layouts.snapshot(lo)
+        box = printing.extents(self.model_editor)
+
+        def do():
+            lo = doc.layouts.get(name)
+            for e in list(lo):
+                if e.dxftype() == "VIEWPORT":
+                    lo.delete_entity(e)
+            lo.page_setup(size=(w, h), margins=(0, 0, 0, 0), units="mm")
+            layouts.add_default_viewport(lo, (w, h), box, scale)
+
+        def undo():
+            layouts.restore_into(doc.layouts.get(name), before)
+
+        self._layout_op(do, undo, name, name)
+
+    def _layout_rename(self, name):
+        from PySide6.QtWidgets import QInputDialog
+        new, ok = QInputDialog.getText(self, "Düzeni yeniden adlandır", "Yeni ad:", text=name)
+        new = new.strip()
+        if not ok or not new or new == name:
+            return
+        if new.lower() in {n.lower() for n in self._layout_names()}:
+            QMessageBox.warning(self, "Yeniden adlandır", "Bu adda bir düzen var.")
+            return
+        self._layout_op(lambda: self.cad.doc.layouts.rename(name, new), lambda: self.cad.doc.layouts.rename(new, name), new, name)
+
+    def _layout_delete(self, name):
+        from . import layouts
+        if QMessageBox.question(self, "Düzeni sil", f"“{name}” düzeni silinsin mi? (Geri alınabilir)") != QMessageBox.Yes:
+            return
+        doc = self.cad.doc
+        snap = layouts.snapshot(doc.layouts.get(name))
+        self._layout_op(lambda: doc.layouts.delete(name), lambda: layouts.restore_layout(doc, name, snap), None, name)
+
+    def _submitted(self, text):
+        self.editor.handle_text(text)
+        self.cmd.set_prompt(self.editor.prompt())
+        self.view.viewport().update()
+
+    def _select_all(self):
+        self.editor.ensure_index()
+        self.editor.set_selection([e for e, _ in self.editor.index.geo.values() if self.editor._selectable(e)])
+
+    # ---- belge ----
+    def load(self, cad):
+        self.cad = cad
+        self.layout_editors = {}
+        self.model_editor = ed = Editor(cad)
+        self.editor = ed
+        self._wire(ed)
+        self.layers.load(cad.doc, ed.layer)
+        self._fill_layers()
+        self.props.refill()
+        self.view.show_layout(None)
+        self.view.set_editor(ed)
+        self.view.render_doc(cad.doc, cad.render)
+        self.view.fit()
+        self._fill_tabs()
+        self.cmd.set_prompt("Komut:")
+        from . import options
+        options.apply_saved(self)
+        self.act_osnap.setChecked(ed.osnap)
+        self.act_ortho.setChecked(ed.ortho)
+        self._title()
+        self._oda_status()
+        if cad.notes:
+            self.statusBar().showMessage("  ".join(cad.notes), 8000)
+
+    def _wire(self, ed):
+        """Editörün sinyallerini pencereye bağlar; yalnız o an etkin editör için tepki verilir."""
+        def g(fn):
+            return lambda *a: fn(*a) if ed is self.editor else None
+        ed.changed.connect(lambda *_: self._title())
+        ed.selectionChanged.connect(g(self._sel_status))
+        ed.toolChanged.connect(g(lambda: self.cmd.set_prompt(ed.prompt())))
+        ed.message.connect(self.cmd.log)
+        ed.fitRequested.connect(g(self.view.fit))
+        ed.zoomWindowRequested.connect(g(self.view.zoom_rect))
+        ed.zoomPrevRequested.connect(g(lambda: self.view.zoom_prev() or ed.message.emit("Önceki görünüm yok.")))
+        ed.dimSettingsRequested.connect(g(self._dim_settings))
+        ed.printRequested.connect(g(self._print))
+        ed.dialogRequested.connect(g(self._dialog))
+        ed.selectionChanged.connect(g(self.props.sync))
+        ed.selectionChanged.connect(g(self._sync_layer_box))
+        ed.changed.connect(g(lambda *_: self._sync_layer_box()))
+        ed.panRequested.connect(g(lambda: self.view.set_pan_mode(True)))
+
+    def _layout_editor(self, name):
+        """Düzen (paper space) için düzenleyici: kendi geri al yığını ve kâğıda uygun yazı/ölçü boyutları vardır."""
+        ed = self.layout_editors.get(name)
+        if ed is None:
+            m = self.model_editor
+            ed = Editor(self.cad, space=self.cad.doc.layouts.get(name))
+            ed.dim.scale, ed.dim.unit = 1, "mm"
+            ed.dim.text_h, ed.dim.base_gap = ed.dim.default_text_h(), ed.dim.default_base_gap()
+            ed.text.height = ed.dim.text_h
+            ed.osnap, ed.ortho, ed.snap_kinds = m.osnap, m.ortho, set(m.snap_kinds)
+            ed.layer = m.layer
+            self.layout_editors[name] = ed
+            self._wire(ed)
+        return ed
+
+    def _use_editor(self, ed):
+        if ed is self.editor:
+            return
+        if self.editor is not None:
+            self.editor.cancel()
+        self.editor = ed
+        self.view.set_editor(ed)
+        self.props.sync()
+        self._sync_layer_box()
+        self.act_osnap.setChecked(ed.osnap)
+        self.act_ortho.setChecked(ed.ortho)
+        for k, a in self.snap_acts.items():
+            a.setChecked(k in ed.snap_kinds)
+        self.cmd.set_prompt(ed.prompt() or "Komut:")
+
+    def _fill_layers(self):
+        self.layer_box.clear()
+        self.layer_box.addItems(sorted((l.dxf.name for l in self.cad.doc.layers), key=str.lower))
+        self.layer_box.setCurrentText(self.editor.layer)
+
+    def _sel_status(self):
+        n = len(self.editor.selection)
+        self.statusBar().showMessage(f"{n} nesne seçili" if n else "", 0)
+
+    def _title(self):
+        self.setWindowTitle(f"{self.cad.name}{' *' if self.cad.modified else ''} — CAD")
+
+    def _oda_status(self):
+        p = oda.find_converter()
+        self.oda_label.setText("DWG: hazır" if p else "DWG: ODA bulunamadı (yalnız DXF) — ayarlamak için tıklayın")
+        self.oda_label.setToolTip(p or "ODA File Converter kurulu değil; tıklayınca kurulum yardımı açılır.")
+
+    def _oda_dialog(self):
+        from .odadialog import OdaDialog
+        OdaDialog(self).exec()
+        self._oda_status()
+
+    def _ensure_oda(self, why):
+        """DWG işlemi için ODA yoksa kurulum yardımını açar; sonunda hazırsa True."""
+        if oda.find_converter():
+            return True
+        if QMessageBox.question(self, "ODA File Converter gerekli",
+                                f"{why}\n\nODA File Converter bulunamadı. Kurulum yardımı açılsın mı?") == QMessageBox.Yes:
+            self._oda_dialog()
+        return bool(oda.find_converter())
+
+    def _layer_toggled(self, name, on):
+        layer = self.cad.doc.layers.get(name)
+        layer.on() if on else layer.off()
+        self.cad.modified = True
+        self._title()
+        self.view.render_doc(self.cad.doc)
+
+    def _confirm_discard(self):
+        if not self.cad.modified:
+            return True
+        r = QMessageBox.question(self, "Kaydedilmemiş değişiklik",
+                                 f"“{self.cad.name}” kaydedilmedi. Kaydedilsin mi?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel)
+        if r == QMessageBox.Save:
+            return self.on_save()
+        return r == QMessageBox.Discard
+
+    def closeEvent(self, e):
+        e.accept() if self._confirm_discard() else e.ignore()
+
+    # ---- dosya işlemleri ----
+    def on_new(self):
+        if self._confirm_discard():
+            self.load(CadDocument.new())
+
+    def on_open(self):
+        if not self._confirm_discard():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Çizim aç", "", OPEN_FILTER)
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path):
+        if str(path).lower().endswith(".dwg") and not self._ensure_oda("DWG dosyasını açmak için gerekli. (DXF dosyaları ODA olmadan açılır.)"):
+            return
+        box = QLabel(f"{Path(path).name}\n\nAçılıyor…", self, Qt.Dialog | Qt.FramelessWindowHint)
+        box.setAlignment(Qt.AlignCenter)
+        box.setStyleSheet("QLabel { padding: 24px 48px; font-size: 14px; border: 1px solid palette(mid); background: palette(window); }")
+        box.setWindowModality(Qt.ApplicationModal)
+        t0 = time.time()
+
+        def say(msg):
+            box.setText(f"{Path(path).name}\n\n{msg}")
+            box.adjustSize()
+            box.move(self.geometry().center() - box.rect().center())
+            QApplication.processEvents()
+
+        def tick():
+            if time.time() - t0 > 0.4 and not box.isVisible():
+                say("Açılıyor…")
+                box.show()
+            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            cad = CadDocument.open(path, progress=lambda m: (box.isVisible() and say(m)), tick=tick)
+            if box.isVisible():
+                say("Çiziliyor…")
+            self.load(cad)
+        except Exception as ex:
+            box.close()
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Açılamadı", f"{Path(path).name}\n\n{ex}")
+            return
+        box.close()
+        QApplication.restoreOverrideCursor()
+        if cad.cache_key and cad.load_seconds >= CACHE_MIN_SECONDS:
+            QTimer.singleShot(300, lambda: self._store_cache(cad))
+
+    def _store_cache(self, cad):
+        """Yavaş açılan dosyayı hızlı yeniden açılış için önbelleğe yazar (kullanıcı henüz dokunmadıysa)."""
+        if cad is self.cad and not cad.modified and not self.editor._undo:
+            cad.store_cache(self.view.player)
+
+    def on_save(self):
+        if self.cad.path is None:
+            return self.on_save_as()
+        return self._save_to(self.cad.path)
+
+    def on_save_as(self):
+        start = str(self.cad.path or "Adsız.dwg")
+        path, flt = QFileDialog.getSaveFileName(self, "Farklı kaydet", start,
+                                                "AutoCAD DWG 2018 (*.dwg);;AutoCAD DXF (*.dxf)")
+        if not path:
+            return False
+        suffix = ".dxf" if "dxf" in flt.lower() else ".dwg"
+        if Path(path).suffix.lower() not in (".dwg", ".dxf"):
+            path += suffix
+        return self._save_to(Path(path))
+
+    def _save_to(self, path):
+        if path.suffix.lower() == ".dxf":
+            return self._save_dxf(path)
+        return self._save_dwg(path)
+
+    def _save_dxf(self, path):
+        try:
+            self.cad.save_dxf(path)
+        except Exception as ex:
+            QMessageBox.critical(self, "Kaydedilemedi", str(ex))
+            return False
+        self._title()
+        self.statusBar().showMessage(f"Kaydedildi: {path}", 5000)
+        return True
+
+    def _save_dwg(self, path):
+        if not self._ensure_oda("DWG olarak kaydetmek için gerekli. (DXF olarak da kaydedebilirsiniz.)"):
+            return False
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        tmp = None
+        try:
+            tmp, dwg, problems = self.cad.prepare_dwg()
+        except Exception as ex:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "DWG üretilemedi", f"{ex}\n\nDXF olarak kaydetmeyi deneyin.")
+            return False
+        QApplication.restoreOverrideCursor()
+        try:
+            if not problems:
+                self.cad.commit_dwg(dwg, path)
+                self._title()
+                self.statusBar().showMessage(f"DWG kaydedildi ve doğrulandı: {path}", 6000)
+                return True
+            box = QMessageBox(QMessageBox.Warning, "DWG güvenilir değil",
+                              "Üretilen DWG geri okunduğunda şu farklar bulundu:\n\n• " + "\n• ".join(problems)
+                              + "\n\nKarşı tarafa DXF göndermeniz daha güvenli olur.", parent=self)
+            b_dxf = box.addButton("DXF olarak kaydet", QMessageBox.AcceptRole)
+            b_dwg = box.addButton("Yine de DWG yaz", QMessageBox.DestructiveRole)
+            box.addButton("Vazgeç", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_dxf:
+                return self._save_dxf(path.with_suffix(".dxf"))
+            if box.clickedButton() is b_dwg:
+                self.cad.commit_dwg(dwg, path)
+                self._title()
+                return True
+            return False
+        finally:
+            if tmp:
+                shutil.rmtree(tmp, ignore_errors=True)

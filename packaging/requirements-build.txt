@@ -1,0 +1,6 @@
+ezdxf>=1.4
+PySide6-Essentials>=6.6
+shapely>=2.0
+numpy
+pillow
+pyinstaller>=6.6

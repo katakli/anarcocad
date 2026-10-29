@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anarcocad"
+dynamic = ["version"]
+description = "2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır"
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.10"
+dependencies = ["ezdxf>=1.4", "PySide6-Essentials>=6.6", "shapely>=2.0", "numpy"]
+
+[project.gui-scripts]
+anarcocad = "cadapp.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["cadapp*"]
+
+[tool.setuptools.package-data]
+cadapp = ["data/*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "cadapp.__version__" }

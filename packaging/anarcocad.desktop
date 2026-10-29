@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=AnarcoCAD
+GenericName=2B CAD
+GenericName[tr]=2B CAD
+Comment=Open, draw and edit DWG and DXF drawings
+Comment[tr]=DWG ve DXF çizimleri aç, çiz, düzenle
+Exec=anarcocad %f
+Icon=anarcocad
+Terminal=false
+Categories=Graphics;Engineering;
+MimeType=image/vnd.dwg;image/vnd.dxf;application/acad;application/dxf;
+StartupWMClass=anarcocad
