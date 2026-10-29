@@ -5,8 +5,8 @@
 set -eu
 cd "$(dirname "$0")/../.."
 VER=$(python3 -c "import cadapp; print(cadapp.__version__)")
-MAINTAINER=${MAINTAINER:-"AnarcoCAD packagers <anarcocad@localhost>"}
-URL=${URL:-"https://example.invalid/anarcocad"}
+MAINTAINER=${MAINTAINER:-"Kayin Atakli <katakli@users.noreply.github.com>"}
+URL=${URL:-"https://github.com/katakli/anarcocad"}
 OUT=build/linux; ROOT=$OUT/pkgroot
 rm -rf "$OUT"; mkdir -p "$OUT"
 
@@ -16,7 +16,7 @@ mkdir -p "$ROOT/opt/anarcocad" "$ROOT/usr/bin" "$ROOT/usr/share/applications" "$
 cp -a "$OUT/dist/anarcocad/." "$ROOT/opt/anarcocad/"
 ln -s /opt/anarcocad/anarcocad "$ROOT/usr/bin/anarcocad"
 cp packaging/anarcocad.desktop "$ROOT/usr/share/applications/anarcocad.desktop"
-cp LICENSE "$ROOT/usr/share/doc/anarcocad/copyright"
+{ echo "AnarcoCAD — Copyright (C) 2026 Kayin Atakli"; echo "Hazırlayan / maintained by: Kayin Atakli <katakli@users.noreply.github.com>"; echo "https://github.com/katakli/anarcocad"; echo; cat LICENSE; } > "$ROOT/usr/share/doc/anarcocad/copyright"
 python3 - "$ROOT" <<'PY'
 import sys
 from pathlib import Path

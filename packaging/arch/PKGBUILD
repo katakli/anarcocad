@@ -1,10 +1,11 @@
-# Maintainer: AnarcoCAD packagers <anarcocad@localhost>
+# Copyright (C) 2026 Kayin Atakli
+# Maintainer: Kayin Atakli <katakli@users.noreply.github.com>
 pkgname=anarcocad
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır"
 arch=('any')
-url="https://example.invalid/anarcocad"
+url="https://github.com/katakli/anarcocad"
 license=('GPL-3.0-or-later')
 # ezdxf Arch deposunda yok: saf Python kaynağı pakete gömülür (vendor/). Diğerleri sistem paketidir.
 depends=('python' 'pyside6' 'python-shapely' 'python-numpy' 'python-fonttools' 'python-pyparsing' 'python-typing_extensions')

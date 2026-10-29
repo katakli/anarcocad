@@ -7,7 +7,10 @@
 AppId={{7B2B49F7-DF85-47E9-9470-C1228D3F01E8}
 AppName=AnarcoCAD
 AppVersion={#AppVersion}
-AppPublisher=AnarcoCAD
+AppPublisher=Kayin Atakli
+AppPublisherURL=https://github.com/katakli/anarcocad
+AppSupportURL=https://github.com/katakli/anarcocad/issues
+AppCopyright=Copyright (C) 2026 Kayin Atakli
 DefaultDirName={autopf}\AnarcoCAD
 DefaultGroupName=AnarcoCAD
 UninstallDisplayIcon={app}\anarcocad.exe

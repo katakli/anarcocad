@@ -8,11 +8,15 @@ dynamic = ["version"]
 description = "2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
+authors = [{ name = "Kayin Atakli", email = "katakli@users.noreply.github.com" }]
 requires-python = ">=3.10"
 dependencies = ["ezdxf>=1.4", "PySide6-Essentials>=6.6", "shapely>=2.0", "numpy"]
 
 [project.gui-scripts]
 anarcocad = "cadapp.__main__:main"
+
+[project.urls]
+Homepage = "https://github.com/katakli/anarcocad"
 
 [tool.setuptools.packages.find]
 include = ["cadapp*"]

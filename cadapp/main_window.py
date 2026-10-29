@@ -185,6 +185,15 @@ class MainWindow(QMainWindow):
             a.setCheckable(True)
             a.setChecked(attr == "osnap")
             setattr(self, "act_" + attr, a)
+        hm = self.menuBar().addMenu("&Yardım")
+        self._act(hm, "AnarcoCAD &hakkında…", self._about)
+
+    def _about(self):
+        from . import __author__, __url__, __version__
+        QMessageBox.about(self, "AnarcoCAD hakkında",
+                          f"<b>AnarcoCAD {__version__}</b><br>2B CAD — DWG/DXF çizimleri aç, çiz, düzenle, yazdır.<br><br>"
+                          f"Hazırlayan: {__author__}<br><a href='{__url__}'>{__url__}</a><br>Lisans: GPL-3.0-or-later<br><br>"
+                          "DWG desteği için ODA File Converter ayrıca kurulur (Dosya → DWG desteği).")
 
     def _ico(self, tb, name, tip, fn):
         """Araç çubuğuna simgeli düğme (yazısız; ipucunda ad ve komut)."""
