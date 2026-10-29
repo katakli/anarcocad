@@ -16,7 +16,7 @@ mkdir -p "$ROOT/opt/anarcocad" "$ROOT/usr/bin" "$ROOT/usr/share/applications" "$
 cp -a "$OUT/dist/anarcocad/." "$ROOT/opt/anarcocad/"
 ln -s /opt/anarcocad/anarcocad "$ROOT/usr/bin/anarcocad"
 cp packaging/anarcocad.desktop "$ROOT/usr/share/applications/anarcocad.desktop"
-{ echo "AnarcoCAD — Copyright (C) 2026 Kayin Atakli"; echo "Hazırlayan / maintained by: Kayin Atakli <katakli@users.noreply.github.com>"; echo "https://github.com/katakli/anarcocad"; echo; cat LICENSE; } > "$ROOT/usr/share/doc/anarcocad/copyright"
+{ echo "AnarcoCAD — BFK Medya ürünüdür."; echo "Copyright (C) 2026 BFK Medya"; echo "Hazırlayan / maintained by: Kayin Atakli <katakli@users.noreply.github.com>"; echo "https://github.com/katakli/anarcocad"; echo; cat LICENSE; } > "$ROOT/usr/share/doc/anarcocad/copyright"
 python3 - "$ROOT" <<'PY'
 import sys
 from pathlib import Path
@@ -30,7 +30,7 @@ for s in (512, 256, 128, 64, 48, 32):
 PY
 chmod 755 "$ROOT/opt/anarcocad/anarcocad"
 
-DESC="2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır. DWG için ODA File Converter ayrıca kurulmalıdır (pakete dahil değildir)."
+DESC="BFK Medya ürünüdür. 2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır. DWG için ODA File Converter ayrıca kurulmalıdır (pakete dahil değildir)."
 pack() {   # pack <tür> <dosya> <kategori> <bağımlılıklar…>
   type=$1; file=$2; cat=$3; shift 3
   deps=""; for d in "$@"; do deps="$deps -d $d"; done

@@ -189,10 +189,10 @@ class MainWindow(QMainWindow):
         self._act(hm, "AnarcoCAD &hakkında…", self._about)
 
     def _about(self):
-        from . import __author__, __url__, __version__
+        from . import __author__, __url__, __vendor__, __version__
         QMessageBox.about(self, "AnarcoCAD hakkında",
-                          f"<b>AnarcoCAD {__version__}</b><br>2B CAD — DWG/DXF çizimleri aç, çiz, düzenle, yazdır.<br><br>"
-                          f"Hazırlayan: {__author__}<br><a href='{__url__}'>{__url__}</a><br>Lisans: GPL-3.0-or-later<br><br>"
+                          f"<b>AnarcoCAD {__version__}</b><br>{__vendor__} ürünüdür.<br>2B CAD — DWG/DXF çizimleri aç, çiz, düzenle, yazdır.<br><br>"
+                          f"© 2026 {__vendor__}<br>Hazırlayan: {__author__}<br><a href='{__url__}'>{__url__}</a><br>Lisans: GPL-3.0-or-later<br><br>"
                           "DWG desteği için ODA File Converter ayrıca kurulur (Dosya → DWG desteği).")
 
     def _ico(self, tb, name, tip, fn):

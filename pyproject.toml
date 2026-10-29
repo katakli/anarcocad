@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "anarcocad"
 dynamic = ["version"]
-description = "2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır"
+description = "BFK Medya ürünüdür. 2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 authors = [{ name = "Kayin Atakli", email = "katakli@users.noreply.github.com" }]
