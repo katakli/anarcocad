@@ -1,38 +1,26 @@
 # Copyright (C) 2026 BFK Medya — BFK Medya ürünüdür
 # Maintainer: Kayin Atakli <katakli@users.noreply.github.com>
+# Bağımlılıklar (Python, PySide6, ezdxf, shapely, numpy) PyInstaller ile pakete gömülüdür: /opt/anarcocad
 pkgname=anarcocad
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır"
-arch=('any')
+pkgdesc="2B CAD: DWG/DXF çizimleri aç, çiz, düzenle, ölçülendir, yazdır (BFK Medya ürünüdür)"
+arch=('x86_64')
 url="https://github.com/katakli/anarcocad"
 license=('GPL-3.0-or-later')
-# ezdxf Arch deposunda yok: saf Python kaynağı pakete gömülür (vendor/). Diğerleri sistem paketidir.
-depends=('python' 'pyside6' 'python-shapely' 'python-numpy' 'python-fonttools' 'python-pyparsing' 'python-typing_extensions')
-optdepends=('oda-file-converter: DWG açma/kaydetme (AUR/ODA sitesi; AnarcoCAD ile dağıtılamaz, kendiniz kurun)')
-source=("$pkgname-$pkgver.tar.gz"
-        "ezdxf-1.4.5.tar.gz::https://files.pythonhosted.org/packages/53/50/b7668adf1b6c244ad9c3cfdfeeb5925de0e76218eac33470752e38457a00/ezdxf-1.4.5.tar.gz")
-sha256sums=('SKIP'
-            'a6c3bbc1a65ce764d97c5beafe6ae693d8ed14c6cdae366b50e1974a79d4a00a')
-
-build() {
-  cd "$srcdir"
-  python -m compileall -q "$pkgname-$pkgver/cadapp" "ezdxf-1.4.5/src/ezdxf"
-}
+# Qt'nin xcb eklentisinin istediği sistem kütüphaneleri
+depends=('xcb-util-cursor' 'libglvnd' 'libxkbcommon-x11' 'fontconfig' 'dbus')
+optdepends=('oda-file-converter: DWG açma/kaydetme (ODA sitesi/AUR; AnarcoCAD ile dağıtılamaz, kendiniz kurun)')
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver-bundle.tar.gz")
+sha256sums=('SKIP')
 
 package() {
-  cd "$srcdir"
-  local lib="$pkgdir/usr/lib/$pkgname"
-  install -d "$lib/vendor"
-  cp -r "$pkgname-$pkgver/cadapp" "$lib/cadapp"
-  cp -r "ezdxf-1.4.5/src/ezdxf" "$lib/vendor/ezdxf"
-  find "$lib" -name '*.pyx' -o -name '*.pxd' -o -name '*.c' | xargs -r rm -f
-  install -Dm755 /dev/stdin "$pkgdir/usr/bin/anarcocad" <<'LAUNCH'
-#!/bin/sh
-PYTHONPATH=/usr/lib/anarcocad/vendor:/usr/lib/anarcocad${PYTHONPATH:+:$PYTHONPATH} exec python3 -m cadapp "$@"
-LAUNCH
-  install -Dm644 "$pkgname-$pkgver/packaging/anarcocad.desktop" "$pkgdir/usr/share/applications/anarcocad.desktop"
-  install -Dm644 "$pkgname-$pkgver/cadapp/data/anarcocad.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/anarcocad.png"
-  install -Dm644 "$pkgname-$pkgver/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
-  install -Dm644 "ezdxf-1.4.5/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ezdxf"
+  cd "$srcdir/$pkgname-$pkgver"
+  install -d "$pkgdir/opt/anarcocad" "$pkgdir/usr/bin"
+  cp -a dist/. "$pkgdir/opt/anarcocad/"
+  ln -s /opt/anarcocad/anarcocad "$pkgdir/usr/bin/anarcocad"
+  install -Dm644 anarcocad.desktop "$pkgdir/usr/share/applications/anarcocad.desktop"
+  install -Dm644 anarcocad.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/anarcocad.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

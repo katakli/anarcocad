@@ -63,17 +63,24 @@ jobs:
           path: build/*-setup.exe
 
   arch:
+    # Linux işinin gömülü çıktısını Arch paketine sarar (aynı ikili, ayrıca derleme yok).
+    needs: linux
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:
-      - name: Bağımlılıklar
-        run: pacman -Syu --noconfirm git python pyside6 python-shapely python-numpy python-fonttools python-pyparsing python-typing_extensions
+      - name: Araçlar
+        run: pacman -Syu --noconfirm git python
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: linux
       - name: Paketi üret (makepkg kök kullanıcıyla çalışmaz)
         run: |
+          mkdir pyi && tar -C pyi -xzf linux/*.tar.gz
           useradd -m builder
           chown -R builder .
-          su builder -c "NODEPS=1 packaging/arch/build_arch.sh"
+          su builder -c "DIST=\$PWD/pyi/anarcocad NODEPS=1 packaging/arch/build_arch.sh"
       - uses: actions/upload-artifact@v4
         with:
           name: arch
