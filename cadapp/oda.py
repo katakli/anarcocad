@@ -19,6 +19,13 @@ class OdaError(RuntimeError):
     pass
 
 
+class OdaCancelled(OdaError):
+    """Kullanıcı dönüştürmeyi iptal etti."""
+
+
+TIMEOUT = 60                                     # tek dönüşüm için en çok bekleme (sn); takılan ODA programı kilitlemesin
+
+
 DOWNLOAD_URL = "https://www.opendesign.com/guestfiles/oda_file_converter"
 _cache = {"path": None, "source": "", "t": 0.0}
 
@@ -154,25 +161,84 @@ def self_test(tick=None):
         return False, str(ex), time.time() - t0
 
 
-def _run(cmd, tick, timeout=300):
-    """subprocess.run gibi; ama tick verilmişse beklerken onu çağırır."""
+def _kill(proc):
+    """ODA'yı (ve başlattığı alt süreçleri) sonlandırır."""
+    try:
+        if os.name == "posix":
+            import signal
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+    except (OSError, ProcessLookupError):
+        pass
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def _run(cmd, tick, timeout=None):
+    """subprocess.run gibi; tick verilmişse beklerken onu çağırır. tick bir istisna fırlatırsa (ör. OdaCancelled)
+    ODA öldürülür ve istisna yukarı geçer. Zaman aşımında da ODA öldürülür."""
+    timeout = TIMEOUT if timeout is None else timeout
     env = dict(os.environ)
     if sys.platform.startswith("linux"):
         env["QT_QPA_PLATFORM"] = "xcb"          # ODA (Qt tabanlı) Wayland yerine xcb ile çalışır
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)          # Windows: konsol penceresi açılmasın
-    if tick is None:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, creationflags=flags)
+    kw = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}       # Windows: konsol penceresi açılmasın
+    if os.name == "posix":
+        kw["start_new_session"] = True           # öldürürken tüm süreç grubu gitsin
     with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
-        proc = subprocess.Popen(cmd, stdout=out, stderr=err, text=True, env=env, creationflags=flags)
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err, text=True, env=env, **kw)
         t0 = time.time()
-        while proc.poll() is None:
-            if time.time() - t0 > timeout:
-                proc.kill()
-                raise subprocess.TimeoutExpired(cmd, timeout)
-            tick()
-            time.sleep(0.05)
+        try:
+            while proc.poll() is None:
+                if time.time() - t0 > timeout:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                if tick:
+                    tick()
+                time.sleep(0.05)
+        except BaseException:
+            _kill(proc)
+            raise
         out.seek(0), err.seek(0)
         return subprocess.CompletedProcess(cmd, proc.returncode, out.read(), err.read())
+
+
+def _appimage_dir(exe):
+    """AppImage'ın kalıcı açılmış kopyasının klasörü (sürüm değişince yenisi)."""
+    st = Path(exe).stat()
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "cadapp" / "oda"
+    return base, base / f"{st.st_size}-{int(st.st_mtime)}"
+
+
+def _launcher(exe):
+    """ODA'yı çalıştıracak komutun başı. AppImage bir kez kalıcı olarak açılır (~0,5 sn, ~380 MB disk);
+    eskiden her dönüşümde --appimage-extract-and-run ile /tmp'ye (RAM) yeniden açılıyordu."""
+    if not exe.endswith(".AppImage") or os.name != "posix":
+        return [exe]
+    try:
+        base, target = _appimage_dir(exe)
+        app_run = target / "squashfs-root" / "AppRun"
+        if app_run.is_file() and os.access(app_run, os.X_OK):
+            return [str(app_run)]
+        base.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="extract_", dir=base))
+        r = subprocess.run([exe, "--appimage-extract"], cwd=work, stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=TIMEOUT)
+        if r.returncode == 0 and (work / "squashfs-root" / "AppRun").is_file():
+            try:
+                work.rename(target)                  # aynı anda iki süreç açtıysa ilki kazanır
+            except OSError:
+                pass
+        shutil.rmtree(work, ignore_errors=True)
+        if app_run.is_file():
+            for old in base.iterdir():               # eski sürümlerin açılmış kopyaları
+                if old != target and not old.name.startswith("extract_"):
+                    shutil.rmtree(old, ignore_errors=True)
+            return [str(app_run)]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return [exe, "--appimage-extract-and-run"]
 
 
 def convert(src, out_dir, version, fmt, tick=None):
@@ -184,9 +250,12 @@ def convert(src, out_dir, version, fmt, tick=None):
     with tempfile.TemporaryDirectory(prefix="oda_in_") as in_dir:
         shutil.copy2(src, Path(in_dir) / src.name)
         Path(out_dir).mkdir(parents=True, exist_ok=True)
-        cmd = [exe] + (["--appimage-extract-and-run"] if exe.endswith(".AppImage") else [])
-        cmd += [in_dir, str(out_dir), version, fmt.upper(), "0", "1"]
-        r = _run(cmd, tick)
+        cmd = _launcher(exe) + [in_dir, str(out_dir), version, fmt.upper(), "0", "1"]
+        try:
+            r = _run(cmd, tick)
+        except subprocess.TimeoutExpired:
+            raise OdaError(f"ODA File Converter {TIMEOUT} sn içinde yanıt vermedi ({src.name}); işlem durduruldu. "
+                           "Dosya bozuk olabilir ya da ODA takılmış olabilir.") from None
     out = Path(out_dir) / (src.stem + "." + fmt.lower())
     if r.returncode != 0 or not out.is_file():
         raise OdaError(f"Dönüştürme başarısız ({src.name}): {(r.stderr or r.stdout).strip()[:300]}")
@@ -197,8 +266,8 @@ def dwg_to_dxf(dwg, out_dir, tick=None):
     return convert(dwg, out_dir, DWG_VERSION, "DXF", tick)
 
 
-def dxf_to_dwg(dxf, out_dir):
-    return convert(dxf, out_dir, DWG_VERSION, "DWG")
+def dxf_to_dwg(dxf, out_dir, tick=None):
+    return convert(dxf, out_dir, DWG_VERSION, "DWG", tick)
 
 
 # ---- doğrulama ----
@@ -241,10 +310,10 @@ def compare(before, after, rel_tol=1e-3):
     return problems
 
 
-def write_dwg_checked(dxf_path, work_dir):
+def write_dwg_checked(dxf_path, work_dir, tick=None):
     """DXF'i DWG'ye çevirir, geri okuyup karşılaştırır.
     (dwg_yolu, sorunlar) döndürür; sorunlar boşsa DWG güvenilirdir."""
     work = Path(work_dir)
-    dwg = dxf_to_dwg(dxf_path, work / "dwg")
-    back = dwg_to_dxf(dwg, work / "back")
+    dwg = dxf_to_dwg(dxf_path, work / "dwg", tick)
+    back = dwg_to_dxf(dwg, work / "back", tick)
     return dwg, compare(summarize(dxf_path), summarize(back))

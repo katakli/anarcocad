@@ -188,7 +188,7 @@ class CadDocument:
         self.doc.saveas(str(path))
         self.path, self.modified = Path(path), False
 
-    def prepare_dwg(self):
+    def prepare_dwg(self, tick=None):
         """Geçici DXF yazar, ODA ile DWG üretir ve doğrular.
         (geçici_klasör, dwg_yolu, sorunlar) döndürür; çağıran klasörü silmelidir."""
         tmp = tempfile.mkdtemp(prefix="cad_save_")
@@ -197,7 +197,7 @@ class CadDocument:
             dxf = dxf.with_suffix(".dxf")
             self.purge_dim_blocks()
             self.doc.saveas(str(dxf))
-            dwg, problems = oda.write_dwg_checked(dxf, tmp)
+            dwg, problems = oda.write_dwg_checked(dxf, tmp, tick)
             return tmp, dwg, problems
         except Exception:
             shutil.rmtree(tmp, ignore_errors=True)

@@ -2,6 +2,7 @@
 import os, sys, tempfile, collections, shutil
 tmp = tempfile.mkdtemp(prefix="cadcache_")
 os.environ["XDG_CACHE_HOME"] = tmp
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (son dosyalar) dokunma
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 import ezdxf
 from PySide6.QtWidgets import QApplication

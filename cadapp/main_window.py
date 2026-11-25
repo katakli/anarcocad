@@ -1,8 +1,7 @@
 import shutil
-import time
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QSettings, QSize, Qt, QTimer
+from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QLabel, QMainWindow,
                                QMessageBox, QStackedWidget, QTabBar, QToolBar, QVBoxLayout, QWidget)
@@ -12,6 +11,7 @@ from .options import OptionsDialog
 from .aliasconfig import AliasDialog
 from .cmdline import CommandLine
 from . import warmup
+from .busy import BusyBox
 from .document import CACHE_MIN_SECONDS, CadDocument
 from .dimdialog import DimDialog
 from .editor import Editor
@@ -880,11 +880,6 @@ class MainWindow(QMainWindow):
     def _open_recent(self, path):
         self.open_path(path)
 
-    def warm_recent(self):
-        """Son dosyaların önbelleğini arka planda hazırlar (açık olanlar hariç; onlar zaten açılırken yazılır)."""
-        openp = {str(d.cad.path.resolve()) for d in self._docs.values() if d.cad.path}
-        warmup.spawn([p for p in warmup.recent_files() if p not in openp])
-
     def _find_open(self, path):
         try:
             want = Path(path).resolve()
@@ -928,36 +923,23 @@ class MainWindow(QMainWindow):
                 return
         if str(path).lower().endswith(".dwg") and not self._ensure_oda("DWG dosyasını açmak için gerekli. (DXF dosyaları ODA olmadan açılır.)"):
             return
-        box = QLabel(f"{Path(path).name}\n\nAçılıyor…", self, Qt.Dialog | Qt.FramelessWindowHint)
-        box.setAlignment(Qt.AlignCenter)
-        box.setStyleSheet("QLabel { padding: 24px 48px; font-size: 14px; border: 1px solid palette(mid); background: palette(window); }")
-        box.setWindowModality(Qt.ApplicationModal)
-        t0 = time.time()
-
-        def say(msg):
-            box.setText(f"{Path(path).name}\n\n{msg}")
-            box.adjustSize()
-            box.move(self.geometry().center() - box.rect().center())
-            QApplication.processEvents()
-
-        def tick():
-            if time.time() - t0 > 0.4 and not box.isVisible():
-                say("Açılıyor…")
-                box.show()
-            QApplication.processEvents(QEventLoop.ExcludeUserInputEvents)
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        if str(path).lower().endswith(".dwg"):
+            warmup.stop_worker()                    # arka plan ısıtıcısı ODA çalıştırıyorsa ikisi çakışmasın
+        box = BusyBox(self, Path(path).name)
         try:
-            cad = CadDocument.open(path, progress=lambda m: (box.isVisible() and say(m)), tick=tick)
-            if box.isVisible():
-                say("Çiziliyor…")
+            cad = CadDocument.open(path, progress=box.say, tick=box.tick)
+            box.say("Çiziliyor…")
+            box.cancel_btn.hide()                   # çizim aşaması bölünemez
             self.add_document(cad)
+        except oda.OdaCancelled:
+            box.close()
+            self.statusBar().showMessage(f"Açma iptal edildi: {Path(path).name}", 5000)
+            return
         except Exception as ex:
             box.close()
-            QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Açılamadı", f"{Path(path).name}\n\n{ex}")
             return
         box.close()
-        QApplication.restoreOverrideCursor()
         warmup.add_recent(path)
         if cad.cache_key and cad.load_seconds >= CACHE_MIN_SECONDS:
             QTimer.singleShot(300, lambda: self._store_cache(cad))
@@ -1007,15 +989,20 @@ class MainWindow(QMainWindow):
     def _save_dwg(self, path):
         if not self._ensure_oda("DWG olarak kaydetmek için gerekli. (DXF olarak da kaydedebilirsiniz.)"):
             return False
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        warmup.stop_worker()
+        box = BusyBox(self, path.name, "DWG yazılıyor ve doğrulanıyor (ODA)…")
         tmp = None
         try:
-            tmp, dwg, problems = self.cad.prepare_dwg()
+            tmp, dwg, problems = self.cad.prepare_dwg(box.tick)
+        except oda.OdaCancelled:
+            box.close()
+            self.statusBar().showMessage("DWG kaydı iptal edildi; dosya değiştirilmedi.", 6000)
+            return False
         except Exception as ex:
-            QApplication.restoreOverrideCursor()
+            box.close()
             QMessageBox.critical(self, "DWG üretilemedi", f"{ex}\n\nDXF olarak kaydetmeyi deneyin.")
             return False
-        QApplication.restoreOverrideCursor()
+        box.close()
         try:
             if not problems:
                 self.cad.commit_dwg(dwg, path)

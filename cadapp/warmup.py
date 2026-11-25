@@ -1,7 +1,9 @@
 """Son dosyalar listesi ve arka planda önbellek ısıtma.
 
-Yavaş açılan DWG'lerin (ODA + okuma ~20 sn) önbelleği, uygulama açılınca ve dosya kaydedilince
-ayrı bir düşük öncelikli süreçte hazırlanır; kullanıcı dosyayı açtığında çoğu zaman beklemez.
+Yavaş açılan DWG'lerin (ODA + okuma ~20 sn) önbelleği, dosya kaydedilince ayrı bir düşük öncelikli
+süreçte hazırlanır; kullanıcı dosyayı yeniden açtığında beklemez. Uygulama açılışında kendiliğinden
+ısıtma YAPILMAZ (kullanıcı DXF açtığında bile arka planda ODA çalışıyor, makineyi yoruyordu).
+Arayüz kendisi ODA çalıştıracağı zaman stop_worker() ile çalışan ısıtıcıyı durdurur.
 """
 import os
 import subprocess
@@ -102,18 +104,62 @@ def _cache_path(key):
 
 
 def run_worker(paths):
-    """`--warm dosya…` ile çağrılan süreç: tek kopya, düşük öncelik."""
+    """`--warm dosya…` ile çağrılan süreç: tek kopya, düşük işlemci ve disk önceliği."""
     if not _acquire_lock():
         return 0
     try:
         try:
+            import signal
+            signal.signal(signal.SIGTERM, lambda *_a: sys.exit(0))   # stop_worker: finally'ler çalışsın, ODA da öldürülsün
+        except (AttributeError, ValueError):
+            pass
+        try:
             os.nice(19)
         except (AttributeError, OSError):
             pass
+        _idle_io()
         warm_files(paths)
     finally:
         _release_lock()
     return 0
+
+
+def _idle_io():
+    """Linux: disk erişimini 'boşta' sınıfına al (ionice -c3); HDD'deki dosyalarda arayüzü yavaşlatmasın."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        IOPRIO_WHO_PROCESS, IOPRIO_CLASS_IDLE = 1, 3
+        libc.syscall(251 if os.uname().machine == "x86_64" else 30, IOPRIO_WHO_PROCESS, 0, IOPRIO_CLASS_IDLE << 13)
+    except Exception:
+        pass
+
+
+def stop_worker():
+    """Çalışan ısıtıcı varsa durdurur (arayüz ODA çalıştırmadan önce; ikisi aynı anda ODA çalıştırmasın). Durdurduysa True."""
+    lock = _lock_path()
+    try:
+        pid = int(lock.read_text().strip())
+    except (OSError, ValueError):
+        return False
+    if pid == os.getpid():
+        return False
+    try:
+        if sys.platform.startswith("linux"):
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+            if b"--warm" not in cmd:                # kilit eski; pid başka bir sürece geçmiş
+                return False
+        import signal
+        os.kill(pid, signal.SIGTERM)
+    except (OSError, AttributeError):
+        return False
+    for _ in range(40):                              # en çok ~2 sn: işçi ODA'yı öldürüp kilidi bıraksın
+        if not lock.exists():
+            break
+        time.sleep(0.05)
+    return True
 
 
 def spawn(paths):

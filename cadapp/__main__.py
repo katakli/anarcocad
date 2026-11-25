@@ -1,7 +1,6 @@
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -47,7 +46,6 @@ def main():
     server.received.connect(w.handle_remote)
     for f in files:
         w.open_path(f)
-    QTimer.singleShot(5000, w.warm_recent)        # arayüz oturduktan sonra son dosyaların önbelleğini hazırla
     sys.exit(app.exec())
 
 

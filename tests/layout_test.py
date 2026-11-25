@@ -1,6 +1,7 @@
 """Düzen (paper space): sekmeler, salt okunur görünüm, düzen yazdırma (örnek dosyalarla)."""
 import os, sys, subprocess, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from cadapp.main_window import MainWindow
 from cadapp.printdialog import PrintDialog
