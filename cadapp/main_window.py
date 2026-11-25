@@ -2,15 +2,16 @@ import shutil
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QEventLoop, QSize, Qt, QTimer
+from PySide6.QtCore import QEventLoop, QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QActionGroup, QKeySequence
 from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QLabel, QMainWindow,
-                               QMessageBox, QTabBar, QToolBar, QVBoxLayout, QWidget)
+                               QMessageBox, QStackedWidget, QTabBar, QToolBar, QVBoxLayout, QWidget)
 
 from . import aliasconfig, icons, oda, options
 from .options import OptionsDialog
 from .aliasconfig import AliasDialog
 from .cmdline import CommandLine
+from . import warmup
 from .document import CACHE_MIN_SECONDS, CadDocument
 from .dimdialog import DimDialog
 from .editor import Editor
@@ -35,19 +36,53 @@ MODIFY_TOOLS = (("&Taşı  (M)", "move"), ("&Kopyala  (CO)", "copy"), ("&Döndü
 OPEN_FILTER = "Çizim dosyaları (*.dwg *.dxf);;Tüm dosyalar (*)"
 
 
+class DocTab:
+    """Açık bir belge: belge, kendi görünümü ve editörleri (model + düzenler)."""
+    _next = 1
+
+    def __init__(self, cad, view):
+        self.id = DocTab._next
+        DocTab._next += 1
+        self.cad, self.view = cad, view
+        self.model_editor = self.editor = None
+        self.layout_editors = {}
+        self.needs_fit = True                  # görünüm gerçek boyutuna kavuşunca ilk kez sığdırılır
+
+
+class DocTabBar(QTabBar):
+    """Belge sekmeleri: orta tuşla kapatılır."""
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MiddleButton:
+            i = self.tabAt(e.position().toPoint())
+            if i >= 0:
+                self.tabCloseRequested.emit(i)
+                return
+        super().mouseReleaseEvent(e)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         aliasconfig.load()                       # kullanıcı kısayolları
-        self.cad = None
-        self.editor = None
-        self.view = CadView()
+        self._docs = {}                          # DocTab.id -> DocTab
+        self._shown = None                       # etkin belge
         self.cmd = CommandLine()
         box = QWidget()
         lay = QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(self.view, 1)
+        self.doc_tabs = DocTabBar()
+        self.doc_tabs.setDocumentMode(True)
+        self.doc_tabs.setTabsClosable(True)
+        self.doc_tabs.setMovable(True)
+        self.doc_tabs.setExpanding(False)
+        self.doc_tabs.setElideMode(Qt.ElideMiddle)
+        self.doc_tabs.currentChanged.connect(self._doc_changed)
+        self.doc_tabs.tabCloseRequested.connect(self._close_doc)
+        lay.addWidget(self.doc_tabs)
+        self.stack = QStackedWidget()
+        lay.addWidget(self.stack, 1)
         self.tabs = QTabBar()
         self.tabs.setShape(QTabBar.RoundedSouth)
         self.tabs.setExpanding(False)
@@ -58,7 +93,6 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.tabs)
         lay.addWidget(self.cmd)
         self.setCentralWidget(box)
-        self.view.typed.connect(self.cmd.focus_with)
         self.cmd.edit.space_enter = lambda: not (self.editor and self.editor.tool and self.editor.tool.text_input)
         self.cmd.submitted.connect(self._submitted)
         self.cmd.escaped.connect(self._escaped)
@@ -81,12 +115,36 @@ class MainWindow(QMainWindow):
         self.oda_label.setCursor(Qt.PointingHandCursor)
         self.oda_label.mousePressEvent = lambda _e: self._oda_dialog()
         self.statusBar().addPermanentWidget(self.oda_label)
-        self.view.cursorMoved.connect(lambda x, y: self.coord.setText(f"X: {x:,.2f}   Y: {y:,.2f}"))
         self.layers.layerToggled.connect(self._layer_toggled)
         self._menus()
         self._toolbar()
         self.resize(1280, 800)
         self.load(CadDocument.new())
+
+    # ---- etkin belge (sekme) ----
+    @property
+    def cad(self):
+        return self._shown.cad if self._shown else None
+
+    @property
+    def view(self):
+        return self._shown.view if self._shown else None
+
+    @property
+    def editor(self):
+        return self._shown.editor if self._shown else None
+
+    @editor.setter
+    def editor(self, ed):
+        self._shown.editor = ed
+
+    @property
+    def model_editor(self):
+        return self._shown.model_editor if self._shown else None
+
+    @property
+    def layout_editors(self):
+        return self._shown.layout_editors if self._shown else {}
 
     # ---- menü ----
     def _act(self, menu, text, slot, key=None):
@@ -101,6 +159,9 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu("&Dosya")
         self._act(m, "&Yeni", self.on_new, QKeySequence.New)
         self._act(m, "&Aç…", self.on_open, QKeySequence.Open)
+        self._act(m, "Sekmeyi &kapat", lambda: self._close_doc(self.doc_tabs.currentIndex()), QKeySequence.Close)
+        self.recent_menu = m.addMenu("Son &dosyalar")
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
         self._act(m, "&Kaydet", self.on_save, QKeySequence.Save)
         self._act(m, "&Farklı kaydet…", self.on_save_as, QKeySequence.SaveAs)
@@ -143,7 +204,7 @@ class MainWindow(QMainWindow):
         self._act(fm, "&Seçenekler…  (OP)", lambda: self._dialog("options"))
         self.act_lw = self._act(fm, "Çizgi &kalınlığını ekranda göster", lambda checked: self.view.set_lw_display(checked))
         self.act_lw.setCheckable(True)
-        self.act_lw.setChecked(self.view.lw_display)
+        self.act_lw.setChecked(QSettings("kayin", "cad").value("lw_display", True, type=bool))
         bm = self.menuBar().addMenu("&Blok")
         self._act(bm, "Blok &oluştur", lambda: self.editor.start_tool("block"))
         self._act(bm, "Blok &ekle", lambda: self.editor.start_tool("insert"))
@@ -170,7 +231,12 @@ class MainWindow(QMainWindow):
         sm.addSeparator()
         self._act(sm, "Yakalama &ayarları…", lambda: OptionsDialog(self, "Yakalama").exec())
         v = self.menuBar().addMenu("&Görünüm")
-        self._act(v, "Tümünü &sığdır", self.view.fit, "F")
+        self._act(v, "Tümünü &sığdır", lambda: self.view.fit(), "F")
+        nxt = self._act(v, "&Sonraki sekme", lambda: self._step_doc(1))
+        nxt.setShortcuts([QKeySequence("Ctrl+Tab"), QKeySequence("Ctrl+PgDown")])
+        prv = self._act(v, "Ö&nceki sekme", lambda: self._step_doc(-1))
+        prv.setShortcuts([QKeySequence("Ctrl+Shift+Tab"), QKeySequence("Ctrl+PgUp")])
+        v.addSeparator()
         self._act(v, "&Pencere yakınlaştır  (ZW)", lambda: self.editor.start_tool("zoomwin"))
         self._act(v, "Ö&nceki görünüm  (ZP)", lambda: self.editor.run_command("zoomprev"))
         cs = v.addMenu("&İmleç boyutu")
@@ -178,7 +244,7 @@ class MainWindow(QMainWindow):
         for pct in (5, 25, 50, 100):
             a = self._act(cs, f"%{pct}", lambda _=False, p=pct: self.view.set_cross(p))
             a.setCheckable(True)
-            a.setChecked(pct == self.view.cross_pct)
+            a.setChecked(pct == self._saved_cross())
             grp.addAction(a)
         for text, attr, key in (("Nesne &yakalama", "osnap", "F3"), ("&Ortho", "ortho", "F8")):
             a = self._act(v, text, lambda checked, at=attr: setattr(self.editor, at, checked), key)
@@ -207,11 +273,15 @@ class MainWindow(QMainWindow):
         tb.setIconSize(QSize(24, 24))
         tb.setToolButtonStyle(Qt.ToolButtonIconOnly)
         self.addToolBar(tb)
+        self._ico(tb, "new", "Yeni  (Ctrl+N)", self.on_new)
+        self._ico(tb, "open", "Aç  (Ctrl+O)", self.on_open)
+        self._ico(tb, "save", "Kaydet  (Ctrl+S)", self.on_save)
+        self._ico(tb, "saveas", "Farklı kaydet  (Ctrl+Shift+S)", self.on_save_as)
+        tb.addSeparator()
         self.pan_act = self._ico(tb, "pan", "Kaydır  (P)\nSol tuşla sürükle; Esc / Enter / sağ tık: çık. Her zaman: Ctrl + sol tuş ya da orta tuş",
                                  lambda: self.view.set_pan_mode(not self.view._pan_mode))
         self.pan_act.setCheckable(True)
-        self.view.panModeChanged.connect(self.pan_act.setChecked)
-        self._ico(tb, "fit", "Sığdır  (Z)", self.view.fit)
+        self._ico(tb, "fit", "Sığdır  (Z)", lambda: self.view.fit())
         self._ico(tb, "print", "Yazdır  (Ctrl+P)", self._print)
         tb.addSeparator()
         for name, icon, cmd in (("Çizgi  (L)", "line", "line"), ("Polilin  (PL)", "pline", "pline"), ("Dikdörtgen  (REC)", "rect", "rect"),
@@ -387,13 +457,22 @@ class MainWindow(QMainWindow):
         self.view._band = None
         self.view.viewport().update()
 
-    def _fill_tabs(self):
+    def _fill_tabs(self, silent=False):
+        """Düzen sekmeleri. silent: yalnız çubuğu etkin belgenin durumuna getirir (görünüm/editör değişmez)."""
         self.tabs.blockSignals(True)
         while self.tabs.count():
             self.tabs.removeTab(0)
         names = [n for n in self.cad.doc.layouts.names_in_taborder()]
         for n in names:
             self.tabs.addTab(n)
+        if silent:
+            self.tabs.addTab("+")
+            self.tabs.setTabToolTip(self.tabs.count() - 1, "Yeni düzen")
+            self.tabs.setVisible(True)
+            cur = self.view.layout_name if self.view.layout_name in names else "Model"
+            self.tabs.setCurrentIndex(names.index(cur) if cur in names else 0)
+            self.tabs.blockSignals(False)
+            return
         self.tabs.blockSignals(False)
         self.tabs.addTab("+")                      # yeni düzen
         self.tabs.setTabToolTip(self.tabs.count() - 1, "Yeni düzen")
@@ -544,28 +623,122 @@ class MainWindow(QMainWindow):
 
     # ---- belge ----
     def load(self, cad):
-        self.cad = cad
-        self.layout_editors = {}
-        self.model_editor = ed = Editor(cad)
-        self.editor = ed
+        """Belgeyi etkin sekmenin yerine koyar (açık sekme yoksa yenisini açar)."""
+        return self._add_doc(cad, replace=self._shown)
+
+    def add_document(self, cad):
+        """Belgeyi yeni sekmede açar; etkin sekme dokunulmamış boş 'Adsız' ise onun yerine geçer."""
+        cur = self._shown
+        blank = (cur is not None and cur.cad.path is None and not cur.cad.modified
+                 and not cur.model_editor._undo and not cur.layout_editors)
+        return self._add_doc(cad, replace=cur if blank else None)
+
+    def _index_of(self, dt):
+        for i in range(self.doc_tabs.count()):
+            if self.doc_tabs.tabData(i) == dt.id:
+                return i
+        return -1
+
+    def _add_doc(self, cad, replace=None):
+        view = CadView()
+        self.stack.addWidget(view)
+        view.setGeometry(self.stack.rect())
+        dt = DocTab(cad, view)
+        dt.model_editor = dt.editor = ed = Editor(cad)
+        self._docs[dt.id] = dt
+        view.typed.connect(self.cmd.focus_with)
+        view.cursorMoved.connect(lambda x, y, v=view: self.coord.setText(f"X: {x:,.2f}   Y: {y:,.2f}") if v is self.view else None)
+        view.panModeChanged.connect(lambda on, v=view: self.pan_act.setChecked(on) if v is self.view else None)
         self._wire(ed)
-        self.layers.load(cad.doc, ed.layer)
-        self._fill_layers()
-        self.props.refill()
-        self.view.show_layout(None)
-        self.view.set_editor(ed)
-        self.view.render_doc(cad.doc, cad.render)
-        self.view.fit()
-        self._fill_tabs()
-        self.cmd.set_prompt("Komut:")
-        from . import options
-        options.apply_saved(self)
-        self.act_osnap.setChecked(ed.osnap)
-        self.act_ortho.setChecked(ed.ortho)
+        osnap, ortho, kinds = options.saved_snap()
+        ed.osnap, ed.ortho, ed.snap_kinds = osnap, ortho, set(kinds)
+        view.show_layout(None)
+        view.set_editor(ed)
+        view.render_doc(cad.doc, cad.render)
+        at = self._index_of(replace) if replace is not None else -1
+        self.doc_tabs.blockSignals(True)               # addTab ilk sekmeyi veri atanmadan etkin yapar; elle göster
+        idx = self.doc_tabs.insertTab(at, cad.name) if at >= 0 else self.doc_tabs.addTab(cad.name)
+        self.doc_tabs.setTabData(idx, dt.id)
+        self.doc_tabs.setCurrentIndex(idx)
+        self.doc_tabs.blockSignals(False)
+        self._show_doc(dt)
+        if replace is not None:
+            self.doc_tabs.removeTab(self._index_of(replace))
+            self._dispose(replace)
         self._title()
         self._oda_status()
         if cad.notes:
             self.statusBar().showMessage("  ".join(cad.notes), 8000)
+        return dt
+
+    def _dispose(self, dt):
+        if dt.editor is not None:
+            dt.editor.cancel()
+        self.stack.removeWidget(dt.view)
+        dt.view.setParent(None)
+        dt.view.deleteLater()
+        self._docs.pop(dt.id, None)
+        if self._shown is dt:
+            self._shown = None
+
+    def _doc_changed(self, i):
+        dt = self._docs.get(self.doc_tabs.tabData(i)) if i >= 0 else None
+        if dt is not None and dt is not self._shown:
+            self._show_doc(dt)
+
+    def _show_doc(self, dt):
+        prev = self._shown
+        if prev is not None and prev is not dt and prev.editor is not None:
+            prev.editor.cancel()
+        self._shown = dt
+        self.stack.setCurrentWidget(dt.view)
+        if dt.needs_fit:                               # gerçek boyut belli olunca sığdır (yığın henüz yerleşmemiş olabilir)
+            self.centralWidget().layout().activate()
+            dt.view.fit()
+            dt.needs_fit = False
+        dt.view.sync_settings()
+        ed = dt.editor
+        self._fill_tabs(silent=True)
+        self.layers.load(dt.cad.doc, ed.layer)
+        self._fill_layers()
+        self.props.refill()
+        self.props.sync()
+        self._sync_layer_box()
+        self.act_osnap.setChecked(ed.osnap)
+        self.act_ortho.setChecked(ed.ortho)
+        for k, a in self.snap_acts.items():
+            a.setChecked(k in ed.snap_kinds)
+        self.act_lw.setChecked(dt.view.lw_display)
+        self.cmd.set_prompt(ed.prompt() or "Komut:")
+        self.statusBar().clearMessage()
+        self._sel_status()
+        self._title()
+        dt.view.setFocus()
+
+    def _step_doc(self, d):
+        n = self.doc_tabs.count()
+        if n > 1:
+            self.doc_tabs.setCurrentIndex((self.doc_tabs.currentIndex() + d) % n)
+
+    def _close_doc(self, i):
+        dt = self._docs.get(self.doc_tabs.tabData(i)) if i >= 0 else None
+        if dt is None:
+            return
+        if dt.cad.modified:
+            self.doc_tabs.setCurrentIndex(i)           # Kaydet bu belge üzerinde çalışsın
+            if not self._confirm_discard():
+                return
+        if self.doc_tabs.count() == 1:                 # son sekme: boş bir belgeyle değişir
+            self._add_doc(CadDocument.new(), replace=dt)
+            return
+        self.doc_tabs.removeTab(self._index_of(dt))
+        self._dispose(dt)
+
+    def _saved_cross(self):
+        try:
+            return int(QSettings("kayin", "cad").value("cross_pct_v2", 100))
+        except (TypeError, ValueError):
+            return 100
 
     def _wire(self, ed):
         """Editörün sinyallerini pencereye bağlar; yalnız o an etkin editör için tepki verilir."""
@@ -575,8 +748,8 @@ class MainWindow(QMainWindow):
         ed.selectionChanged.connect(g(self._sel_status))
         ed.toolChanged.connect(g(lambda: self.cmd.set_prompt(ed.prompt())))
         ed.message.connect(self.cmd.log)
-        ed.fitRequested.connect(g(self.view.fit))
-        ed.zoomWindowRequested.connect(g(self.view.zoom_rect))
+        ed.fitRequested.connect(g(lambda *a: self.view.fit()))
+        ed.zoomWindowRequested.connect(g(lambda *a: self.view.zoom_rect(*a)))
         ed.zoomPrevRequested.connect(g(lambda: self.view.zoom_prev() or ed.message.emit("Önceki görünüm yok.")))
         ed.dimSettingsRequested.connect(g(self._dim_settings))
         ed.printRequested.connect(g(self._print))
@@ -626,7 +799,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{n} nesne seçili" if n else "", 0)
 
     def _title(self):
+        if self.cad is None:
+            return
         self.setWindowTitle(f"{self.cad.name}{' *' if self.cad.modified else ''} — CAD")
+        for i in range(self.doc_tabs.count()):
+            d = self._docs.get(self.doc_tabs.tabData(i))
+            if d is not None:
+                self.doc_tabs.setTabText(i, d.cad.name.replace("&", "&&") + (" *" if d.cad.modified else ""))
+                self.doc_tabs.setTabToolTip(i, str(d.cad.path) if d.cad.path else "Kaydedilmemiş yeni çizim")
 
     def _oda_status(self):
         p = oda.find_converter()
@@ -665,21 +845,87 @@ class MainWindow(QMainWindow):
         return r == QMessageBox.Discard
 
     def closeEvent(self, e):
-        e.accept() if self._confirm_discard() else e.ignore()
+        for i in range(self.doc_tabs.count()):
+            dt = self._docs.get(self.doc_tabs.tabData(i))
+            if dt is not None and dt.cad.modified:
+                self.doc_tabs.setCurrentIndex(i)
+                if not self._confirm_discard():
+                    e.ignore()
+                    return
+        e.accept()
 
     # ---- dosya işlemleri ----
     def on_new(self):
-        if self._confirm_discard():
-            self.load(CadDocument.new())
+        self._add_doc(CadDocument.new())
 
     def on_open(self):
-        if not self._confirm_discard():
-            return
-        path, _ = QFileDialog.getOpenFileName(self, "Çizim aç", "", OPEN_FILTER)
-        if path:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Çizim aç", "", OPEN_FILTER)
+        for path in paths:
             self.open_path(path)
 
-    def open_path(self, path):
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        items = warmup.recent_files()
+        for p in items:
+            a = self.recent_menu.addAction(Path(p).name)
+            a.setToolTip(p)
+            a.setStatusTip(p)
+            a.triggered.connect(lambda _=False, p=p: self._open_recent(p))
+        if items:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction("Listeyi temizle").triggered.connect(warmup.clear_recent)
+        else:
+            self.recent_menu.addAction("(boş)").setEnabled(False)
+
+    def _open_recent(self, path):
+        self.open_path(path)
+
+    def warm_recent(self):
+        """Son dosyaların önbelleğini arka planda hazırlar (açık olanlar hariç; onlar zaten açılırken yazılır)."""
+        openp = {str(d.cad.path.resolve()) for d in self._docs.values() if d.cad.path}
+        warmup.spawn([p for p in warmup.recent_files() if p not in openp])
+
+    def _find_open(self, path):
+        try:
+            want = Path(path).resolve()
+        except OSError:
+            return None
+        for i in range(self.doc_tabs.count()):
+            d = self._docs.get(self.doc_tabs.tabData(i))
+            if d is not None and d.cad.path is not None:
+                try:
+                    if d.cad.path.resolve() == want:
+                        return i
+                except OSError:
+                    pass
+        return None
+
+    def _ask_open_again(self, name):
+        """Dosya zaten açık: True dönerse yine de yeni sekmede açılır."""
+        box = QMessageBox(QMessageBox.Information, "Dosya zaten açık", f"“{name}” zaten açık.", parent=self)
+        ok = box.addButton("Tamam", QMessageBox.AcceptRole)
+        again = box.addButton("Yine de aç", QMessageBox.ActionRole)
+        box.setDefaultButton(ok)
+        box.exec()
+        return box.clickedButton() is again
+
+    def handle_remote(self, paths):
+        """Başka bir AnarcoCAD başlatılınca (dosya yöneticisi vb.) dosyalar bu pencerede sekme olarak açılır."""
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        QApplication.alert(self)
+        for p in paths:
+            self.open_path(p)
+
+    def open_path(self, path, force=False):
+        """Dosyayı yeni sekmede açar. Zaten açıksa bildirir; 'Yine de aç' denirse (ya da force) ikinci sekmede açar."""
+        i = self._find_open(path)
+        if i is not None and not force:
+            if not self._ask_open_again(Path(path).name):
+                self.doc_tabs.setCurrentIndex(i)
+                return
         if str(path).lower().endswith(".dwg") and not self._ensure_oda("DWG dosyasını açmak için gerekli. (DXF dosyaları ODA olmadan açılır.)"):
             return
         box = QLabel(f"{Path(path).name}\n\nAçılıyor…", self, Qt.Dialog | Qt.FramelessWindowHint)
@@ -704,7 +950,7 @@ class MainWindow(QMainWindow):
             cad = CadDocument.open(path, progress=lambda m: (box.isVisible() and say(m)), tick=tick)
             if box.isVisible():
                 say("Çiziliyor…")
-            self.load(cad)
+            self.add_document(cad)
         except Exception as ex:
             box.close()
             QApplication.restoreOverrideCursor()
@@ -712,6 +958,7 @@ class MainWindow(QMainWindow):
             return
         box.close()
         QApplication.restoreOverrideCursor()
+        warmup.add_recent(path)
         if cad.cache_key and cad.load_seconds >= CACHE_MIN_SECONDS:
             QTimer.singleShot(300, lambda: self._store_cache(cad))
 
@@ -741,6 +988,11 @@ class MainWindow(QMainWindow):
             return self._save_dxf(path)
         return self._save_dwg(path)
 
+    def _saved(self, path):
+        """Kayıt dosyanın değişme zamanını yeniler, eski önbellek geçersiz olur: yenisini arka planda hazırla."""
+        warmup.add_recent(path)
+        QTimer.singleShot(1500, lambda: warmup.spawn([path]))
+
     def _save_dxf(self, path):
         try:
             self.cad.save_dxf(path)
@@ -748,6 +1000,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Kaydedilemedi", str(ex))
             return False
         self._title()
+        self._saved(path)
         self.statusBar().showMessage(f"Kaydedildi: {path}", 5000)
         return True
 
@@ -767,6 +1020,7 @@ class MainWindow(QMainWindow):
             if not problems:
                 self.cad.commit_dwg(dwg, path)
                 self._title()
+                self._saved(path)
                 self.statusBar().showMessage(f"DWG kaydedildi ve doğrulandı: {path}", 6000)
                 return True
             box = QMessageBox(QMessageBox.Warning, "DWG güvenilir değil",
@@ -781,6 +1035,7 @@ class MainWindow(QMainWindow):
             if box.clickedButton() is b_dwg:
                 self.cad.commit_dwg(dwg, path)
                 self._title()
+                self._saved(path)
                 return True
             return False
         finally:

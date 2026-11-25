@@ -10,6 +10,7 @@ from cadapp.document import CadDocument
 from cadapp.main_window import MainWindow
 SRC = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/İndirilenler/sample1.dwg")
 app = QApplication([]); w = MainWindow(); w.resize(1000, 700); w.show(); app.processEvents()
+w._ask_open_again = lambda name: True      # aynı dosya zaten açık: yine de yeni sekmede aç
 fails = 0
 def ok(c, m):
     global fails; fails += (not c); print(("TAMAM  " if c else "HATA   ") + m)

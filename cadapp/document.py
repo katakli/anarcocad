@@ -76,7 +76,7 @@ def _render_store(key, render):
 def _cache_store(key, doc):
     d = cache_dir()
     d.mkdir(parents=True, exist_ok=True)
-    tmp = d / f"{key}.tmp"
+    tmp = d / f"{key}.{os.getpid()}.tmp"          # arka plan ısıtıcısı ile arayüz aynı anda yazsa çakışmasın
     try:
         with open(tmp, "wb") as fh:
             pickle.dump(doc, fh, protocol=pickle.HIGHEST_PROTOCOL)

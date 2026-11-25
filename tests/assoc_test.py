@@ -6,6 +6,7 @@ from cadapp.main_window import MainWindow
 from cadapp import assoc
 from cadapp.grips import grips_for, apply_grip
 app = QApplication([]); w = MainWindow(); w.resize(1100, 700); w.show(); app.processEvents()
+w._ask_open_again = lambda name: True      # aynı dosya zaten açık: yine de yeni sekmede aç
 ed, msp, doc = w.editor, w.cad.msp, w.cad.doc
 fails = 0
 def ok(c, m):

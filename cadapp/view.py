@@ -260,6 +260,26 @@ class CadView(QGraphicsView):
         if self.doc is not None:
             self.render_doc(self.doc)
 
+    def sync_settings(self):
+        """Başka bir sekmede değiştirilen görünüm ayarlarını (Seçenekler) bu görünüme de uygular; değişen yoksa bir şey yapmaz."""
+        st = QSettings("kayin", "cad")
+        self.grip_px = int(st.value("grip_px", self.grip_px))
+        self.pick_px = int(st.value("pick_px", self.pick_px))
+        self.snap_px = int(st.value("snap_px", self.snap_px))
+        try:
+            self.cross_pct = int(st.value("cross_pct_v2", self.cross_pct))
+        except (TypeError, ValueError):
+            pass
+        self.cursor_color = str(st.value("cursor_color", self.cursor_color))
+        self.set_hatch_detail(int(st.value("hatch_div", self.hatch_div)))
+        lw = st.value("lw_display", self.lw_display, type=bool)
+        if lw != self.lw_display:
+            self.set_lw_display(lw)
+        bg = str(st.value("bg", self.bg))
+        if bg != self.bg:
+            self.set_bg(bg)
+        self.viewport().update()
+
     def set_hatch_detail(self, div):
         """Tarama deseni ayrıntısı (eşik = çizim köşegeni / div); büyük değer daha çok desen çizgisi, daha yavaş."""
         if div == self.hatch_div:

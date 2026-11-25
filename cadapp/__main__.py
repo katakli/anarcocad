@@ -1,6 +1,7 @@
 import sys
 from pathlib import Path
 
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
@@ -22,19 +23,31 @@ def selftest(w, app, path):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--warm":      # arka plan önbellek ısıtıcısı: arayüzsüz
+        from .warmup import run_worker
+        sys.exit(run_worker(sys.argv[2:]))
     args = [a for a in sys.argv[1:] if a != "--selftest"]
     test = "--selftest" in sys.argv[1:]
     sys.argv = [sys.argv[0]] + args
     app = QApplication(sys.argv)
     app.setApplicationName("AnarcoCAD")
+    files = [str(Path(a).resolve()) for a in sys.argv[1:] if not a.startswith("-") and Path(a).is_file()]
+    server = None
+    if not test:
+        from . import instance
+        if instance.send_to_running(files):             # zaten çalışıyor: dosyaları ona gönder, kapan
+            sys.exit(0)
+        server = instance.InstanceServer()
     app.setDesktopFileName("anarcocad")        # KDE/Wayland: görev çubuğu simgesi için .desktop ile eşleşir
     app.setWindowIcon(QIcon(str(data_dir() / "anarcocad.png")))
     w = MainWindow()
     w.show()
     if test:
         sys.exit(selftest(w, app, sys.argv[1] if len(sys.argv) > 1 else None))
-    if len(sys.argv) > 1:
-        w.open_path(sys.argv[1])
+    server.received.connect(w.handle_remote)
+    for f in files:
+        w.open_path(f)
+    QTimer.singleShot(5000, w.warm_recent)        # arayüz oturduktan sonra son dosyaların önbelleğini hazırla
     sys.exit(app.exec())
 
 

@@ -294,7 +294,33 @@ def _xline(p):
     _acc(p, 1.4); _dot(p, 12, 12)
 
 
-DRAWERS = {"xline": _xline, "ray": _xline, "spline": _spline, "leader": _leader, "polygon": _polygon, "ellipse": _ellipse, "point": _point, "hatch": _hatch,
+def _page(p):
+    path = QPainterPath(); path.moveTo(5, 3); path.lineTo(14, 3); path.lineTo(19, 8); path.lineTo(19, 21); path.lineTo(5, 21); path.closeSubpath()
+    p.drawPath(path); p.drawPolyline(QPolygonF([_pt(14, 3), _pt(14, 8), _pt(19, 8)]))
+
+
+def _new(p):
+    _page(p); _acc(p, 1.6); p.drawLine(_pt(12, 12), _pt(12, 18)); p.drawLine(_pt(9, 15), _pt(15, 15))
+
+
+def _open(p):
+    path = QPainterPath(); path.moveTo(3, 19); path.lineTo(3, 6); path.lineTo(9, 6); path.lineTo(11, 8); path.lineTo(18, 8); path.lineTo(18, 11)
+    p.drawPath(path)
+    _acc(p); p.drawPolyline(QPolygonF([_pt(3, 19), _pt(6, 11), _pt(22, 11), _pt(19, 19), _pt(3, 19)]))
+
+
+def _save(p):
+    path = QPainterPath(); path.moveTo(4, 4); path.lineTo(17, 4); path.lineTo(20, 7); path.lineTo(20, 20); path.lineTo(4, 20); path.closeSubpath()
+    p.drawPath(path); p.drawRect(QRectF(8, 4, 7, 5)); _acc(p); p.drawRect(QRectF(7, 13, 10, 7))
+
+
+def _saveas(p):
+    path = QPainterPath(); path.moveTo(3, 4); path.lineTo(15, 4); path.lineTo(18, 7); path.lineTo(18, 12); p.drawPath(path)
+    p.drawPolyline(QPolygonF([_pt(3, 4), _pt(3, 20), _pt(11, 20)])); p.drawRect(QRectF(6, 4, 6, 4))
+    _acc(p, 1.6); p.drawLine(_pt(13, 20), _pt(21, 12)); p.drawLine(_pt(13, 20), _pt(13, 17)); p.drawLine(_pt(13, 20), _pt(16, 20))
+
+
+DRAWERS = {"new": _new, "open": _open, "save": _save, "saveas": _saveas, "xline": _xline, "ray": _xline, "spline": _spline, "leader": _leader, "polygon": _polygon, "ellipse": _ellipse, "point": _point, "hatch": _hatch,
            "fillet": _fillet, "chamfer": _chamfer, "array": _array, "break": _break, "join": _join, "matchprop": _matchprop,
            "pan": _pan, "fit": _fit, "print": _print, "line": _draw_line, "pline": _draw_pline, "rect": _draw_rect,
            "circle": _draw_circle, "arc": _draw_arc, "move": _move, "copy": _copy, "rotate": _rotate, "scale": _scale,
