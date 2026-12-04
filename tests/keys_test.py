@@ -1,6 +1,7 @@
 """Esc (komut satırı odaktayken de) ve sağ tık (Enter / son komutu tekrarla)."""
 import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 import tempfile; os.environ["HOME"] = tempfile.mkdtemp()
 from PySide6.QtWidgets import QApplication
 from PySide6.QtTest import QTest

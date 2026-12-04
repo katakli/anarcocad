@@ -2,6 +2,7 @@
 import os, sys, tempfile, stat, shutil
 from pathlib import Path
 home = Path(tempfile.mkdtemp()); os.environ["HOME"] = str(home); os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 os.environ["PATH"] = "/usr/bin:/bin"; os.environ.pop("ODA_CONVERTER", None)
 from PySide6.QtWidgets import QApplication
 from cadapp import oda

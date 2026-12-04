@@ -1,6 +1,7 @@
 """Yazdırma testi: yerleşim, ölçek doğruluğu, PDF çıktısı, pencere aracı ve pencere."""
 import os, sys, subprocess, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication, QFileDialog
 from PySide6.QtGui import QImage
 from cadapp.main_window import MainWindow

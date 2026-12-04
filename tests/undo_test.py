@@ -1,6 +1,7 @@
 """Geri al/yinele: birden çok işlemi art arda geri alma/yineleme (aynı nesne üzerinde)."""
 import os
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from cadapp.main_window import MainWindow
 app = QApplication([]); w = MainWindow(); w.show()

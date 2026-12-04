@@ -1,6 +1,7 @@
 """Köşe yuvarla, pah, dizi, kopar, birleştir, özellik aktar."""
 import os, sys, math
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from cadapp.main_window import MainWindow
 app = QApplication([]); w = MainWindow(); w.resize(1000, 600); w.show(); app.processEvents()

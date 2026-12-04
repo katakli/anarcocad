@@ -1,5 +1,6 @@
 import os, sys, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
 from cadapp import aliasconfig as A

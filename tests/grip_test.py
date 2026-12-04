@@ -1,6 +1,7 @@
 """Tutamak (grip) düzenleme testi: komut/nokta girişi ve gerçek fare olaylarıyla."""
 import os, sys, math
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt, QPointF, QEvent
 from PySide6.QtGui import QMouseEvent, QKeyEvent

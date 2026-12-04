@@ -163,7 +163,7 @@ class Editor(QObject):
         for e, g in self.index.query(rect):
             b = g.bbox
             inside = b[0] >= x0 and b[2] <= x1 and b[1] >= y0 and b[3] <= y1
-            if (inside or crossing) and self._selectable(e):
+            if (inside or (crossing and g.touches(rect))) and self._selectable(e):
                 out.append(e)
         return out
 

@@ -1,6 +1,7 @@
 """Başsız düzenleme testi: komut satırı + fare olayları ile çiz, seç, sil, geri al."""
 import os, sys
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtCore import Qt, QPointF, QEvent

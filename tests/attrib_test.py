@@ -1,6 +1,7 @@
 """Blok nitelikleri: tanımlama, blok oluşturma, değerli ekleme, düzenleme, parçalama, kaydetme."""
 import os, sys, tempfile
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from cadapp.main_window import MainWindow
 from cadapp.attribs import AttribDialog, AttdefDialog, attdefs_of
@@ -51,7 +52,7 @@ ok(len(i.attribs) == 2 and abs(i.attribs[0].dxf.rotation - 90) < 1e-6, f"döndü
 ed.undo()
 # --- düzenleme (pencere mantığı): ATE ile
 got.clear(); i = of("INSERT")[0]
-say("ate", f"{i.dxf.insert.x + 50},{i.dxf.insert.y + 50}")
+say("ate", f"{i.dxf.insert.x + 50},{i.dxf.insert.y}")
 ok(got == ["textedit_dialog"] and ed.pending.dxftype() == "INSERT", f"ATE nitelikli bloğu buldu: {got}")
 ed.pending = None
 w.dialogs_disabled = True

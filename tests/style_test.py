@@ -1,6 +1,7 @@
 """Çizgi tipi / kalınlık / renk özellikleri, yazı araçları, yazı stilleri."""
 import os, sys, tempfile, math
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import Qt
 from cadapp.main_window import MainWindow

@@ -2,6 +2,7 @@
 import os, sys, tempfile, subprocess, time
 from pathlib import Path
 home = Path(tempfile.mkdtemp()); os.environ["HOME"] = str(home); os.environ["QT_QPA_PLATFORM"] = "offscreen"
+import tempfile; os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="cadcfg_")   # gerçek ayarlara (imleç, son dosyalar) dokunma
 os.environ.pop("XDG_CACHE_HOME", None)
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import ezdxf
