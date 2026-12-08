@@ -151,7 +151,7 @@ def seg_cross(a, b, c, d):
 
 class Geo:
     """Tek varlığın geometrisi. Blok/ölçü içeriği (lines/boxes) pahalıdır: ilk kullanımda hesaplanır."""
-    __slots__ = ("bbox", "_lines", "boxlike", "hit_box", "_boxes", "_loader", "_fills", "_osnap")
+    __slots__ = ("bbox", "_lines", "boxlike", "hit_box", "_boxes", "_loader", "_fills", "_osnap", "_pattern")
 
     def __init__(self, bbox, lines, boxlike, hit_box=True, boxes=(), loader=None, fills=()):
         # hit_box: kutunun içi de tıklanabilir (metin/hatch). Blok/ölçü gibi geniş kutulu
@@ -160,6 +160,7 @@ class Geo:
         self.bbox, self._lines, self.boxlike, self.hit_box, self._boxes, self._loader = bbox, lines, boxlike, hit_box, boxes, loader
         # fills: dolu çokgenler (düz tarama, SOLID, döndürülmüş yazı kutusu): içi tıklanabilir; birden çok çokgen çift-tek kuralıyla (adalar)
         self._fills = fills
+        self._pattern = ()      # desenli taramanın desen çizgileri [(a, b)]: yalnız seçmede kullanılır (yakalama/vurgu değil)
 
     def _load(self):
         ld, self._loader = self._loader, None
@@ -169,6 +170,8 @@ class Geo:
             self._lines, self._boxes = lines, boxes
             if len(res) > 2:
                 self._fills = res[2]
+            if len(res) > 3:
+                self._pattern = res[3]
 
     @property
     def fills(self):
@@ -180,6 +183,12 @@ class Geo:
         """Nokta dolu bölgenin içinde mi (çift-tek kuralı: adalar delik sayılır)."""
         f = self.fills
         return bool(f) and sum(point_in_poly(q, p) for q in f) % 2 == 1
+
+    @property
+    def pattern(self):
+        if self._loader:
+            self._load()
+        return self._pattern
 
     @property
     def lines(self):
@@ -206,6 +215,9 @@ class Geo:
             for a, b in zip(pts, pts[1:]):
                 if seg_hits_rect(a, b, rect):
                     return True
+        for a, b in self.pattern:
+            if seg_hits_rect(a, b, rect):
+                return True
         return False
 
     def hits_polyline(self, pl):
@@ -227,6 +239,9 @@ class Geo:
                     return True
             if self.fills and (self.in_fill(a) or self.in_fill(b)):
                 return True
+            for c, d in self.pattern:
+                if seg_cross(a, b, c, d):
+                    return True
         return False
 
     def inside_polygon(self, poly):
@@ -251,6 +266,8 @@ class Geo:
         for pts in self.lines:
             for a, b in zip(pts, pts[1:]):
                 best = min(best, seg_dist(p, a, b))
+        for a, b in self.pattern:
+            best = min(best, seg_dist(p, a, b))
         return best
 
 
@@ -350,6 +367,23 @@ def _entity_lines(e, boxes):
                 out.append([(q.x, q.y) for q in ezpath.make_path(v).flattening(0.01)])
             except Exception:
                 return None
+    return out or None
+
+
+MAX_PATTERN = 20000
+
+
+def _hatch_pattern(e):
+    """Taramanın desen çizgileri [(a, b)]; çok sıksa (MAX_PATTERN üstü) ya da hesaplanamazsa None."""
+    from ezdxf.render import hatching
+    out = []
+    try:
+        for a, b in hatching.hatch_entity(e):
+            out.append(((a.x, a.y), (b.x, b.y)))
+            if len(out) > MAX_PATTERN:
+                return None
+    except Exception:
+        return None
     return out or None
 
 
@@ -474,8 +508,14 @@ def compute_geo(e):
                 ln = _entity_lines(e, bx)
                 if ln is None:
                     return (outline, [])
-                if t == "HATCH" and e.dxf.get("solid_fill", 0):        # düz dolgu: içi de tıklanabilir
-                    return (ln, bx, [pl[:-1] if len(pl) > 2 and pl[0] == pl[-1] else pl for pl in ln if len(pl) >= 3])
+                if t == "HATCH":
+                    polys = [pl[:-1] if len(pl) > 2 and pl[0] == pl[-1] else pl for pl in ln if len(pl) >= 3]
+                    if e.dxf.get("solid_fill", 0):             # düz dolgu: içi de tıklanabilir
+                        return (ln, bx, polys)
+                    pat = _hatch_pattern(e)                    # desenli: desen çizgisine tıklanınca seçilir
+                    if pat is None:                            # desen çok sık/okunamadı: ekranda dolu görünür, içi tıklanabilir
+                        return (ln, bx, polys)
+                    return (ln, bx, (), pat)
                 return (ln, bx)
             return Geo((x0, y0, x1, y1), outline, True, False, (), load)
     except Exception:

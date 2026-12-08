@@ -72,4 +72,20 @@ doc.layers.get("GIZLI").off()
 ed.index.built = False
 ok(ed.pick((405, 0), 0.2) is None, "kapalı katmandaki blok çizgisi seçmez")
 ok(ed.pick((405, 5), 0.2) is ins, "açık çizgi seçer")
+# desenli tarama: desen çizgisine tıklanınca seçilir (sınır çoklu çizginin altında kalsa bile)
+pl = msp.add_lwpolyline([(500, 0), (520, 0), (520, 20), (500, 20)], close=True)
+hp = msp.add_hatch(color=3); hp.set_pattern_fill("ANSI31", scale=1.0)
+hp.paths.add_polyline_path([(500, 0), (520, 0), (520, 20), (500, 20)], is_closed=True)
+ed.index.built = False; ed.ensure_index()
+gp = ed.index.geo[id(hp)][1]
+ok(len(gp.pattern) > 5, f"desen çizgileri hesaplandı ({len(gp.pattern)})")
+a_, b_ = gp.pattern[len(gp.pattern) // 2]
+mid = ((a_[0] + b_[0]) / 2, (a_[1] + b_[1]) / 2)
+ok(ed.pick(mid, 0.1) is hp, "desen çizgisine tıklayınca tarama seçildi")
+ok(gp.touches((mid[0] - 0.05, mid[1] - 0.05, mid[0] + 0.05, mid[1] + 0.05)), "değen pencere desen çizgisinde taramayı alır")
+# çok sık desen: içi dolu sayılır
+hd = msp.add_hatch(color=4); hd.set_pattern_fill("ANSI31", scale=0.001)
+hd.paths.add_polyline_path([(600, 0), (620, 0), (620, 20), (600, 20)], is_closed=True)
+ed.index.built = False
+ok(ed.pick((610, 10), 0.01) is hd, "çok sık desen: içinden seçilir")
 print("\nBAŞARISIZ:", fails); sys.exit(1 if fails else 0)
