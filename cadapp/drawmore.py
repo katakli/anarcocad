@@ -179,30 +179,142 @@ def hatch_patterns():
     return [n for n in pri if n == "SOLID" or n in names] + rest
 
 
+_pattern_icons = {}
+ICON = 64
+
+
+def pattern_icon(name, size=ICON):
+    """Tarama deseninin küçük görseli: kare içinde, desen aralığına göre otomatik ölçekli (birkaç tekrar görünsün)."""
+    key = (name, size)
+    if key in _pattern_icons:
+        return _pattern_icons[key]
+    from PySide6.QtCore import QLineF, Qt
+    from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen
+    im = QImage(size, size, QImage.Format_RGB32)
+    im.fill(QColor("white"))
+    p = QPainter(im)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(QPen(QColor("#888"), 1))
+    p.drawRect(0, 0, size - 1, size - 1)
+    side = 10.0
+    k = (size - 4) / side
+    if name == "SOLID":
+        p.fillRect(2, 2, size - 4, size - 4, QColor("#333"))
+    else:
+        try:
+            import ezdxf
+            from ezdxf.render import hatching
+            from ezdxf.tools import pattern as P
+            lines = P.load().get(name) or []
+            spans = [math.hypot(*l[2][:2]) for l in lines if len(l) > 2 and math.hypot(*l[2][:2]) > 1e-9]
+            spans += [sum(abs(d) for d in l[3]) for l in lines if len(l) > 3 and l[3]]
+            ref = max(spans) if spans else 1.0
+            scale = (side / 3.0) / ref                # en büyük tekrar ≈ karenin üçte biri
+            segs = None
+            for _ in range(6):                        # çok sıksa (yarım kalmasın) ölçeği büyütüp yeniden dene
+                doc = ezdxf.new()
+                h = doc.modelspace().add_hatch()
+                h.set_pattern_fill(name, scale=scale)
+                h.paths.add_polyline_path([(0, 0), (side, 0), (side, side), (0, side)], is_closed=True)
+                segs = []
+                for a, b in hatching.hatch_entity(h, jiggle_origin=False):
+                    segs.append((a, b))
+                    if len(segs) > 3000:
+                        segs = None
+                        break
+                if segs is not None:
+                    break
+                scale *= 2
+            p.setPen(QPen(QColor("#222"), 1))
+            for a, b in segs or ():
+                x1, y1, x2, y2 = 2 + a.x * k, size - 2 - a.y * k, 2 + b.x * k, size - 2 - b.y * k
+                if abs(x1 - x2) < 0.3 and abs(y1 - y2) < 0.3:
+                    p.drawPoint(round(x1), round(y1))
+                else:
+                    p.drawLine(QLineF(x1, y1, x2, y2))
+        except Exception:
+            p.drawText(im.rect(), Qt.AlignCenter, "?")
+    p.end()
+    _pattern_icons[key] = QIcon(QPixmap_from(im))
+    return _pattern_icons[key]
+
+
+def QPixmap_from(im):
+    from PySide6.QtGui import QPixmap
+    return QPixmap.fromImage(im)
+
+
 class HatchDialog(QDialog):
+    """Desen seçimi küçük görsellerle (ızgara); ada göre arama, ölçek ve açı."""
+
     def __init__(self, parent, ed):
         super().__init__(parent)
+        from PySide6.QtCore import QSize, Qt
+        from PySide6.QtWidgets import QLineEdit, QListView, QListWidget, QListWidgetItem
         self.ed = ed
         self.setWindowTitle("Tarama")
+        self.resize(640, 560)
         lay = QVBoxLayout(self)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Desen ara (ör. ANSI, AR-, BRICK)")
+        self.search.setClearButtonEnabled(True)
+        lay.addWidget(self.search)
+        self.grid = QListWidget()
+        self.grid.setViewMode(QListView.IconMode)
+        self.grid.setIconSize(QSize(ICON, ICON))
+        self.grid.setGridSize(QSize(ICON + 30, ICON + 26))
+        self.grid.setResizeMode(QListView.Adjust)
+        self.grid.setMovement(QListView.Static)
+        self.grid.setUniformItemSizes(True)
+        self.grid.setWordWrap(True)
+        for n in hatch_patterns():
+            it = QListWidgetItem(pattern_icon(n), n)
+            it.setData(Qt.UserRole, n)
+            it.setToolTip(n)
+            self.grid.addItem(it)
+        lay.addWidget(self.grid, 1)
         form = QFormLayout()
-        self.name = QComboBox(); self.name.setEditable(False)
-        self.name.addItems(hatch_patterns())
-        self.name.setCurrentText(ed.hatch["name"])
+        self.chosen = QLabel()
         self.scale = QDoubleSpinBox(); self.scale.setDecimals(4); self.scale.setRange(1e-4, 1e6); self.scale.setValue(ed.hatch["scale"])
         self.angle = QDoubleSpinBox(); self.angle.setRange(-360, 360); self.angle.setValue(ed.hatch["angle"])
-        form.addRow("Desen", self.name)
+        form.addRow("Seçili desen", self.chosen)
         form.addRow("Ölçek", self.scale)
         form.addRow("Açı (derece)", self.angle)
         lay.addLayout(form)
-        lay.addWidget(QLabel("Desen aralığı ≈ 3 birim × ölçek. Çizim mm ise 20–100 gibi ölçekler gerekebilir.\nSonra taranacak alanın içine tıklayın (N yazın: nesne seçerek tara)."))
+        lay.addWidget(QLabel("Desen aralığı ≈ 3 birim × ölçek. Çizim mm ise 20–100 gibi ölçekler gerekebilir.\n"
+                             "Görseller deseni tanımak içindir, gerçek ölçeği göstermez. Çift tık: seç ve başla.\n"
+                             "Sonra taranacak alanın içine tıklayın (N yazın: nesne seçerek tara)."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        self.search.textChanged.connect(self._filter)
+        self.grid.currentItemChanged.connect(lambda cur, _prev: self.chosen.setText(cur.data(Qt.UserRole) if cur else ""))
+        self.grid.itemDoubleClicked.connect(lambda _it: self.accept())
+        self.select(ed.hatch["name"])
+
+    def select(self, name):
+        from PySide6.QtCore import Qt
+        for i in range(self.grid.count()):
+            it = self.grid.item(i)
+            if it.data(Qt.UserRole) == name:
+                self.grid.setCurrentItem(it)
+                self.grid.scrollToItem(it)
+                return
+
+    def current(self):
+        from PySide6.QtCore import Qt
+        it = self.grid.currentItem()
+        return it.data(Qt.UserRole) if it else self.ed.hatch["name"]
+
+    def _filter(self, text):
+        t = text.strip().upper()
+        for i in range(self.grid.count()):
+            it = self.grid.item(i)
+            it.setHidden(bool(t) and t not in it.text().upper())
 
     def accept(self):
-        self.ed.hatch.update(name=self.name.currentText(), scale=self.scale.value(), angle=self.angle.value())
+        self.ed.hatch.update(name=self.current(), scale=self.scale.value(), angle=self.angle.value())
         super().accept()
 
 

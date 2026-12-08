@@ -12,7 +12,7 @@ def ok(c, m):
     global fails; fails += (not c); print(("TAMAM  " if c else "HATA   ") + m)
 def say(*ts):
     for t in ts: w._submitted(t)
-ed.scale = 1.0; ed.dim.text_h = 2.5; ed.dim.tick = False; ed.assoc_on = False
+ed.scale = 1.0; ed.dim.scale, ed.dim.unit = 1, "mm"; ed.dim.resize(); ed.dim.tick = False; ed.assoc_on = False
 def dimlines(d):
     if d.dxf.get("handle") is None:                        # çizime eklenmemiş kopya: geometri bloğuna bak
         return [v for v in d.doc.blocks.get(d.dxf.geometry) if v.dxftype() == "LINE"]

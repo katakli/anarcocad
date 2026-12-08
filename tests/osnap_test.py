@@ -75,7 +75,7 @@ check("kesişim", (100.1, 101.1), (100, 101), "blok içi doğru × dış doğru"
 check("yakın", (100.3, 103), (100, 103), "blok içi doğruya en yakın")
 check("dik", (100.2, 103), (100, 103), "blok içi doğruya dik", last=(120, 103))
 # ölçü: tanım noktaları (nokta) ve ölçü çizgisi ucu
-clear(); ed.scale = 1.0; ed.dim.text_h = 2.5; ed.dim.tick = False; ed.assoc_on = False
+clear(); ed.scale = 1.0; ed.dim.scale, ed.dim.unit = 1, "mm"; ed.dim.resize(); ed.dim.tick = False; ed.assoc_on = False
 for t in ("dli", "0,0", "100,0", "50,20"): w._submitted(t)
 ed.end_tool()
 check("nokta", (100.1, 0.1), (100, 0), "ölçü tanım noktası")

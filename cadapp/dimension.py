@@ -11,8 +11,24 @@ PAPER_TEXT_MM = 2.5                                        # kâğıtta yazı y�
 PAPER_BASE_GAP_MM = 7.0                                    # kâğıtta taban ölçü çizgileri arası
 
 
+# Uç tipleri: (DXF blok adı, görünen ad). "" = kapalı dolu ok (AutoCAD varsayılanı).
+ARROWS = [("ARCHTICK", "Eğik çizgi (mimari)"), ("OBLIQUE", "Eğik çizgi (ince)"), ("", "Dolu ok"),
+          ("CLOSEDBLANK", "Boş ok"), ("CLOSED", "Kapalı ok"), ("OPEN", "Açık ok"), ("OPEN30", "Açık ok 30°"),
+          ("OPEN90", "Dik açı"), ("DOT", "Nokta"), ("DOTSMALL", "Küçük nokta"), ("DOTBLANK", "Boş daire"),
+          ("SMALL", "Küçük boş daire"), ("ORIGIN", "Orijin işareti"), ("BOXFILLED", "Dolu kare"),
+          ("BOXBLANK", "Boş kare"), ("INTEGRAL", "İntegral"), ("NONE", "Yok")]
+TICKS = ("ARCHTICK", "OBLIQUE", "INTEGRAL", "NONE")         # ölçü çizgisini uzantı çizgisinin ötesine taşıyabilen uçlar
+TEXT_POS = {"above": 1, "center": 0, "below": 4}             # DIMTAD
+# kâğıtta mm cinsinden varsayılan boyutlar (ölçek × birim ile çizim birimine çevrilir)
+PAPER = {"text_h": PAPER_TEXT_MM, "arrow_size": 2.5, "text_gap": 0.75, "ext_offset": 1.0, "ext_beyond": 2.0,
+         "dim_extend": 0.0, "fixed_ext_len": 5.0, "base_gap": PAPER_BASE_GAP_MM}
+# oturumlar arasında hatırlanan biçim seçimleri (uzunluklar ölçeğe bağlı olduğundan hatırlanmaz)
+REMEMBERED = ("arrow", "text_pos", "text_align", "fixed_ext", "clr_dim", "clr_ext", "clr_text", "dsep", "suffix", "text_style")
+
+
 class DimSettings:
-    """Ölçü ayarları. style=None: 'Ayarlarım' (CAD_OLCU + aşağıdaki değerler); aksi halde dosyadaki stil aynen kullanılır."""
+    """Ölçü ayarları. style=None: 'Ayarlarım' (CAD_OLCU + aşağıdaki değerler); aksi halde dosyadaki stil aynen kullanılır.
+    Uzunluklar çizim biriminde; resize() ölçek/birime göre varsayılanlara döndürür."""
 
     def __init__(self, doc):
         self.style = None
@@ -20,15 +36,75 @@ class DimSettings:
         self.unit = INSUNITS.get(int(doc.header.get("$INSUNITS", 4) or 4), "mm")
         self.dec = 0
         self.lfac = 1.0
-        self.tick = True
-        self.text_h = self.default_text_h()
-        self.base_gap = self.default_base_gap()
+        self.arrow = "ARCHTICK"
+        self.text_pos = "above"           # above / center / below
+        self.text_align = "aligned"       # aligned (çizgiye paralel) / horizontal (hep yatay)
+        self.fixed_ext = False            # sabit uzunluklu uzantı çizgisi
+        self.clr_dim = self.clr_ext = self.clr_text = 256       # ACI; 256 = katmandan
+        self.dsep = ","
+        self.suffix = ""
+        self.text_style = "Standard"
+        self.load_prefs()
+        self.resize()
+
+    # geriye uyum: eski kod ve testler tick=True/False kullanır
+    @property
+    def tick(self):
+        return self.arrow in ("ARCHTICK", "OBLIQUE")
+
+    @tick.setter
+    def tick(self, on):
+        self.arrow = "ARCHTICK" if on else ""
+
+    def factor(self):
+        return self.scale * UNIT_FACTOR[self.unit]
+
+    def resize(self):
+        """Tüm uzunlukları ölçek ve birime göre varsayılan kâğıt boyutlarından hesaplar."""
+        k = self.factor()
+        for name, mm in PAPER.items():
+            setattr(self, name, mm * k)
 
     def default_text_h(self):
-        return PAPER_TEXT_MM * self.scale * UNIT_FACTOR[self.unit]
+        return PAPER_TEXT_MM * self.factor()
 
     def default_base_gap(self):
-        return PAPER_BASE_GAP_MM * self.scale * UNIT_FACTOR[self.unit]
+        return PAPER_BASE_GAP_MM * self.factor()
+
+    def load_prefs(self):
+        try:
+            from PySide6.QtCore import QSettings
+            st = QSettings("kayin", "cad")
+            for name in REMEMBERED:
+                v = st.value("dim/" + name)
+                if v is None:
+                    continue
+                cur = getattr(self, name)
+                setattr(self, name, type(cur)(v) if not isinstance(cur, bool) else str(v).lower() in ("true", "1"))
+        except Exception:
+            pass
+
+    def save_prefs(self):
+        try:
+            from PySide6.QtCore import QSettings
+            st = QSettings("kayin", "cad")
+            for name in REMEMBERED:
+                st.setValue("dim/" + name, getattr(self, name))
+        except Exception:
+            pass
+
+
+def override_of(s, doc=None):
+    """'Ayarlarım' için ölçüye yazılacak stil geçersiz kılmaları (DIMSTYLE değişkenleri)."""
+    ov = {"dimscale": 1, "dimtxt": s.text_h, "dimasz": s.arrow_size, "dimexe": s.ext_beyond, "dimexo": s.ext_offset,
+          "dimgap": s.text_gap, "dimdec": s.dec, "dimlfac": s.lfac, "dimadec": 1, "dimblk": s.arrow, "dimsah": 0,
+          "dimtad": TEXT_POS.get(s.text_pos, 1), "dimtih": int(s.text_align == "horizontal"),
+          "dimtoh": int(s.text_align == "horizontal"), "dimdle": s.dim_extend if s.arrow in TICKS else 0.0,
+          "dimfxlon": int(s.fixed_ext), "dimfxl": s.fixed_ext_len, "dimclrd": s.clr_dim, "dimclre": s.clr_ext,
+          "dimclrt": s.clr_text, "dimdsep": 46 if s.dsep == "." else 44, "dimpost": f"<>{s.suffix}" if s.suffix else ""}
+    if doc is None or s.text_style in doc.styles:
+        ov["dimtxsty"] = s.text_style
+    return ov
 
 
 def ensure_style(doc):
@@ -45,12 +121,46 @@ def style_and_override(ed):
     if s.style and s.style in ed.cad.doc.dimstyles:
         return s.style, {}
     ensure_style(ed.cad.doc)
-    h = s.text_h
-    ov = {"dimscale": 1, "dimtxt": h, "dimasz": h, "dimexe": h * 0.8, "dimexo": h * 0.4, "dimgap": h * 0.3,
-          "dimdec": s.dec, "dimlfac": s.lfac, "dimadec": 1}
-    if s.tick:
-        ov["dimblk"] = "ARCHTICK"
-    return STYLE, ov
+    return STYLE, override_of(s, ed.cad.doc)
+
+
+DIM_TYPES = ("DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION")
+
+
+def restyle(dims, s, doc):
+    """Mevcut ölçüleri ayarlara göre yeniden çizer: (eskiler, yeniler, başarısız sayısı).
+    'Ayarlarım' (s.style=None): CAD_OLCU stili + ayarların geçersiz kılmaları; dosya stili: o stil, geçersiz kılmasız.
+    Ölçülen değer, elle yazılmış metin, metin konumu ve kopukluk (DIMBREAK) korunur. editor.replace ile uygulanır."""
+    from ezdxf.entities import DimStyleOverride
+    from .dimbreak import reapply
+    if s.style and s.style in doc.dimstyles:
+        name, ov = s.style, None
+    else:
+        name, ov = ensure_style(doc), override_of(s, doc)
+    olds, news, failed = [], [], 0
+    for d in dims:
+        if not d.is_alive or d.dxftype() not in DIM_TYPES:
+            continue
+        try:
+            nd = d.copy()
+            nd.dxf.dimstyle = name
+            if nd.has_xdata_list("ACAD", "DSTYLE"):
+                nd.discard_xdata_list("ACAD", "DSTYLE")     # eski geçersiz kılmalar atılır (boş yazmak silmiyor)
+            o = DimStyleOverride(nd)
+            o.dimstyle_attribs.clear()
+            if ov:
+                o.update(dict(ov))
+                o.commit()
+            if d.dxf.get("dimtype", 0) & 128 and d.dxf.hasattr("text_midpoint"):
+                o.user_location_override(d.dxf.text_midpoint)      # yazı elle taşınmışsa yerinde kalsın
+            o.render()
+            nd.virtual_block_content = None
+            reapply(nd, d)
+            olds.append(d)
+            news.append(nd)
+        except Exception:
+            failed += 1
+    return olds, news, failed
 
 
 # ---- geometri ----

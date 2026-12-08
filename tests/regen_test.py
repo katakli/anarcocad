@@ -13,7 +13,7 @@ def ok(c, m):
 def say(*ts):
     for t in ts: w._submitted(t)
 msgs = []; ed.message.connect(msgs.append)
-ed.scale = 1.0; ed.dim.text_h = 2.5; ed.dim.tick = False; ed.assoc_on = False
+ed.scale = 1.0; ed.dim.scale, ed.dim.unit = 1, "mm"; ed.dim.resize(); ed.dim.tick = False; ed.assoc_on = False
 say("dli", "0,0", "100,0", "50,20"); ed.end_tool()
 msp.add_line((50, -5), (50, 40))
 ed.set_selection(list(msp.query("DIMENSION"))); say("dimbreak", "")

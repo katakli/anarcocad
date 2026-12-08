@@ -977,7 +977,7 @@ class MainWindow(QMainWindow):
             m = self.model_editor
             ed = Editor(self.cad, space=self.cad.doc.layouts.get(name))
             ed.dim.scale, ed.dim.unit = 1, "mm"
-            ed.dim.text_h, ed.dim.base_gap = ed.dim.default_text_h(), ed.dim.default_base_gap()
+            ed.dim.resize()
             ed.text.height = ed.dim.text_h
             ed.osnap, ed.ortho, ed.snap_kinds = m.osnap, m.ortho, set(m.snap_kinds)
             ed.layer = m.layer
