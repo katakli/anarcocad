@@ -11,8 +11,8 @@ jobs:
     # Eski bir glibc'ye karşı derlenir: Debian 12+, Ubuntu 22.04+, Fedora ve türevlerinde çalışır.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Sistem araçları (fpm, rpm)
@@ -29,7 +29,7 @@ jobs:
           import ezdxf; d = ezdxf.new(); d.modelspace().add_line((0, 0), (10, 10)); d.saveas("t.dxf")
           PY
           QT_QPA_PLATFORM=offscreen build/linux/dist/anarcocad/anarcocad --selftest t.dxf
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux
           path: |
@@ -40,8 +40,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install -r packaging/requirements-build.txt
@@ -57,7 +57,7 @@ jobs:
           $env:QT_QPA_PLATFORM = "offscreen"
           build\dist\anarcocad\anarcocad.exe --selftest t.dxf
           if ($LASTEXITCODE -ne 0) { exit 1 }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows
           path: build/*-setup.exe
@@ -70,8 +70,8 @@ jobs:
     steps:
       - name: Araçlar
         run: pacman -Syu --noconfirm git python
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: linux
           path: linux
@@ -81,7 +81,7 @@ jobs:
           useradd -m builder
           chown -R builder .
           su builder -c "DIST=\$PWD/pyi/anarcocad NODEPS=1 packaging/arch/build_arch.sh"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: arch
           path: build/arch/*.pkg.tar.zst
@@ -93,11 +93,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           body: |
