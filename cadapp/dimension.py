@@ -46,6 +46,9 @@ class DimSettings:
         self.text_style = "Standard"
         self.load_prefs()
         self.resize()
+        d = default_style(doc)                # dosyada varsayılan yapılmış stil varsa onunla başla
+        if d:
+            load_style(doc, d, self)
 
     # geriye uyum: eski kod ve testler tick=True/False kullanır
     @property
@@ -62,8 +65,29 @@ class DimSettings:
     def resize(self):
         """Tüm uzunlukları ölçek ve birime göre varsayılan kâğıt boyutlarından hesaplar."""
         k = self.factor()
-        for name, mm in PAPER.items():
+        paper = dict(PAPER)
+        try:                                  # "Varsayılan yap" ile kaydedilen kâğıt boyutları
+            from PySide6.QtCore import QSettings
+            st = QSettings("kayin", "cad")
+            for name in PAPER:
+                v = st.value("dim/paper/" + name)
+                if v is not None:
+                    paper[name] = float(v)
+        except Exception:
+            pass
+        for name, mm in paper.items():
             setattr(self, name, mm * k)
+
+    def save_paper_prefs(self):
+        """Uzunlukları kâğıt mm'si olarak hatırlar: yeni çizimlerde ölçeğe göre aynı görünür."""
+        try:
+            from PySide6.QtCore import QSettings
+            st = QSettings("kayin", "cad")
+            k = self.factor() or 1.0
+            for name in PAPER:
+                st.setValue("dim/paper/" + name, float(getattr(self, name)) / k)
+        except Exception:
+            pass
 
     def default_text_h(self):
         return PAPER_TEXT_MM * self.factor()
@@ -116,12 +140,173 @@ def ensure_style(doc):
     return STYLE
 
 
+def _patch_dimpost_export():
+    """ezdxf R2007+ DIMSTYLE kaydına DIMPOST/DIMAPOST (kod 3/4) yazmıyor; DXF başvurusunda geçerli: listeye ekle."""
+    try:
+        from ezdxf.entities import dimstyle as m
+        if "dimpost" not in m.EXPORT_MAP_R2007:
+            i = m.EXPORT_MAP_R2007.index("flags") + 1
+            m.EXPORT_MAP_R2007[i:i] = ["dimpost", "dimapost"]
+    except Exception:
+        pass
+
+
+_patch_dimpost_export()
+
+DEFAULT_VAR = "ANARCOCAD_DIMSTYLE"            # dosyada varsayılan ölçü stili (özel üstbilgi değişkeni)
+ARROW_NAMES = {n for n, _ in ARROWS}
+
+
+def style_values(s, doc=None):
+    """Ayarların adlı bir DIMSTYLE'a yazılacak tam değerleri."""
+    v = override_of(s, doc)
+    v.update(dimdli=s.base_gap, dimlunit=2, dimzin=0, dimazin=2, dimtsz=0)
+    return v
+
+
+def load_style(doc, name, s):
+    """Dosyadaki stilin değerlerini s'ye okur (s.style = name) ve s'yi döndürür."""
+    ds = doc.dimstyles.get(name)
+    g = ds.dxf.get
+    k = float(g("dimscale", 1) or 1)
+    num = lambda key, d: float(g(key, d) if g(key, d) is not None else d)
+    s.style = name
+    s.text_h = num("dimtxt", 2.5) * k
+    s.arrow_size = num("dimasz", 2.5) * k
+    s.text_gap = abs(num("dimgap", 0.625)) * k
+    s.ext_offset = num("dimexo", 0.625) * k
+    s.ext_beyond = num("dimexe", 1.25) * k
+    s.dim_extend = num("dimdle", 0) * k
+    s.fixed_ext_len = num("dimfxl", 1) * k
+    if num("dimdli", 0) > 0:
+        s.base_gap = num("dimdli", 0) * k
+    s.dec = int(g("dimdec", 4) or 0)
+    s.lfac = num("dimlfac", 1) or 1.0
+    if num("dimtsz", 0) > 0:
+        s.arrow = "OBLIQUE"
+    else:
+        a = (g("dimblk1", "") if g("dimsah", 0) else g("dimblk", "")) or ""
+        a = a.upper().lstrip("_")
+        s.arrow = "" if a in ("CLOSEDFILLED",) else (a if a in ARROW_NAMES else "")
+    s.text_pos = {0: "center", 4: "below"}.get(int(g("dimtad", 1) or 0), "above")
+    s.text_align = "horizontal" if g("dimtih", 0) and g("dimtoh", 0) else "aligned"
+    s.fixed_ext = bool(g("dimfxlon", 0))
+    s.clr_dim, s.clr_ext, s.clr_text = int(g("dimclrd", 0)), int(g("dimclre", 0)), int(g("dimclrt", 0))
+    s.dsep = "." if int(g("dimdsep", 44) or 44) == 46 else ","
+    post = g("dimpost", "") or ""
+    s.suffix = post.split("<>", 1)[1] if "<>" in post else post
+    s.text_style = g("dimtxsty", "Standard") or "Standard"
+    return s
+
+
+def save_style(doc, name, s):
+    """Ayarları adlı stile yazar (yoksa oluşturur). (stil, eski değerler ya da None) döndürür."""
+    old = None
+    if name in doc.dimstyles:
+        ds = doc.dimstyles.get(name)
+        old = ds.dxfattribs(drop={"handle", "owner"})
+    else:
+        ds = doc.dimstyles.new(name)
+    v = style_values(s, doc)
+    blk = v.pop("dimblk")
+    txsty = v.pop("dimtxsty", None)
+    for key, val in v.items():
+        ds.dxf.set(key, val)
+    ds.dxf.dimscale = 1
+    ds.dxf.dimsah = 0
+    ds.set_arrows(blk=blk)
+    if txsty:
+        ds.dxf.dimtxsty = txsty
+    return ds, old
+
+
+def restore_style(doc, name, attribs):
+    """save_style'ın geri alınması: attribs None ise stil yeni oluşturulmuştu, silinir."""
+    if attribs is None:
+        if name in doc.dimstyles:
+            doc.dimstyles.remove(name)
+        return
+    ds = doc.dimstyles.get(name) if name in doc.dimstyles else doc.dimstyles.new(name)
+    for key in list(ds.dxfattribs(drop={"handle", "owner", "name"})):
+        if key not in attribs:
+            ds.dxf.discard(key)
+    for key, val in attribs.items():
+        if key != "name":
+            try:
+                ds.dxf.set(key, val)
+            except Exception:
+                pass
+
+
+def default_style(doc):
+    """Dosyada 'Varsayılan yap' ile seçilmiş stil (yoksa None)."""
+    try:
+        n = doc.header.custom_vars.get(DEFAULT_VAR)
+    except Exception:
+        return None
+    return n if n and n in doc.dimstyles else None
+
+
+def set_default_style(doc, name):
+    """name=None: varsayılan 'Ayarlarım' olur. Dosyaya yazılır; AutoCAD için $DIMSTYLE de güncellenir."""
+    cv = doc.header.custom_vars
+    if cv.has_tag(DEFAULT_VAR):
+        cv.remove(DEFAULT_VAR, all=True)
+    if name:
+        cv.append(DEFAULT_VAR, name)
+        doc.header["$DIMSTYLE"] = name
+
+
+def _same(a, b):
+    if a.keys() != b.keys():
+        return False
+    for k in a:
+        x, y = a[k], b[k]
+        if isinstance(x, float) or isinstance(y, float):
+            try:
+                if abs(float(x) - float(y)) > 1e-3 * max(1.0, abs(float(x)), abs(float(y))):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        elif x != y:
+            return False
+    return True
+
+
+def style_override(s, doc):
+    """(stil adı, geçersiz kılmalar): dosya stili değiştirilmeden kullanılıyorsa geçersiz kılma yok."""
+    if s.style and s.style in doc.dimstyles:
+        import copy
+        base = load_style(doc, s.style, copy.copy(s))
+        mine = override_of(s, doc)
+        return s.style, ({} if _same(override_of(base, doc), mine) else mine)
+    ensure_style(doc)
+    return STYLE, override_of(s, doc)
+
+
 def style_and_override(ed):
-    s = ed.dim
-    if s.style and s.style in ed.cad.doc.dimstyles:
-        return s.style, {}
-    ensure_style(ed.cad.doc)
-    return STYLE, override_of(s, ed.cad.doc)
+    return style_override(ed.dim, ed.cad.doc)
+
+
+def rerender(dims):
+    """Ölçüleri kendi stil ve geçersiz kılmalarıyla yeniden çizer (stil değişince): (eskiler, yeniler)."""
+    from ezdxf.entities import DimStyleOverride
+    from .dimbreak import reapply
+    olds, news = [], []
+    for d in dims:
+        try:
+            nd = d.copy()
+            o = DimStyleOverride(nd)
+            if d.dxf.get("dimtype", 0) & 128 and d.dxf.hasattr("text_midpoint"):
+                o.user_location_override(d.dxf.text_midpoint)
+            o.render()
+            nd.virtual_block_content = None
+            reapply(nd, d)
+            olds.append(d)
+            news.append(nd)
+        except Exception:
+            pass
+    return olds, news
 
 
 DIM_TYPES = ("DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION")
@@ -133,10 +318,7 @@ def restyle(dims, s, doc):
     Ölçülen değer, elle yazılmış metin, metin konumu ve kopukluk (DIMBREAK) korunur. editor.replace ile uygulanır."""
     from ezdxf.entities import DimStyleOverride
     from .dimbreak import reapply
-    if s.style and s.style in doc.dimstyles:
-        name, ov = s.style, None
-    else:
-        name, ov = ensure_style(doc), override_of(s, doc)
+    name, ov = style_override(s, doc)
     olds, news, failed = [], [], 0
     for d in dims:
         if not d.is_alive or d.dxftype() not in DIM_TYPES:

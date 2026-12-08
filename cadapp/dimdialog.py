@@ -4,10 +4,11 @@ import copy
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QGraphicsScene, QGraphicsView, QHBoxLayout, QLabel, QLineEdit, QSpinBox, QTabWidget,
-                               QVBoxLayout, QWidget)
+                               QGraphicsScene, QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
+                               QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
-from .dimension import ARROWS, DIM_TYPES, STYLE, TICKS, UNIT_FACTOR, ensure_style, override_of, restyle
+from .dimension import (ARROWS, DIM_TYPES, STYLE, TICKS, UNIT_FACTOR, default_style, ensure_style, load_style,
+                        override_of, rerender, restore_style, restyle, save_style, set_default_style)
 
 MY = "Ayarlarım (aşağıdaki değerler)"
 COLORS = [(256, "Katmandan"), (0, "Bloktan"), (1, "Kırmızı"), (2, "Sarı"), (3, "Yeşil"), (4, "Camgöbeği"),
@@ -91,11 +92,26 @@ class DimDialog(QDialog):
 
         style_row = QFormLayout()
         self.style = QComboBox()
-        self.style.addItem(MY)
-        self.style.addItems(sorted((d.dxf.name for d in ed.cad.doc.dimstyles if d.dxf.name != STYLE), key=str.lower))
-        self.style.setCurrentText(s.style if s.style and s.style in ed.cad.doc.dimstyles else MY)
+        self._fill_styles(s.style if s.style and s.style in ed.cad.doc.dimstyles else None)
         style_row.addRow("Stil", self.style)
+        btns = QHBoxLayout()
+        self.save_btn = QPushButton("Stile kaydet")
+        self.save_btn.setToolTip("Değerleri seçili stile yazar; bu stildeki ölçüler de güncellenir")
+        self.new_btn = QPushButton("Yeni stil olarak kaydet…")
+        self.new_btn.setToolTip("Değerlerle çizime yeni bir ölçü stili ekler")
+        self.default_btn = QPushButton("Varsayılan yap")
+        self.default_btn.setToolTip("Bu çizimde yeni ölçüler bu stille başlar; değerler yeni çizimler için de hatırlanır")
+        for b in (self.save_btn, self.new_btn, self.default_btn):
+            btns.addWidget(b)
+        btns.addStretch(1)
+        style_row.addRow("", btns)
         left.addLayout(style_row)
+        self.save_btn.clicked.connect(self._save_clicked)
+        self.new_btn.clicked.connect(self._new_clicked)
+        self.default_btn.clicked.connect(self._default_clicked)
+        self._cur_style = self.style.currentData()
+        self._my = None                     # 'Ayarlarım' değerleri (başka stile geçince saklanır)
+        self._loading = False
 
         self.tabs = QTabWidget()
         left.addWidget(self.tabs, 1)
@@ -192,7 +208,8 @@ class DimDialog(QDialog):
         f.addRow("Yazı rengi", self.clr_text)
         self.tabs.addTab(g, "Yazı")
 
-        self.info = QLabel("Dosyanın kendi stilini seçerseniz bu değerler kullanılmaz; ölçüler o stille çizilir.")
+        self.info = QLabel("Stil seçince değerleri buraya gelir. Değiştirirseniz yeni ölçülerde stilin üzerine yazılır; "
+                           "stilin kendisini değiştirmek için \"Stile kaydet\".")
         self.info.setWordWrap(True)
         left.addWidget(self.info)
         # mevcut ölçülere uygulama
@@ -236,7 +253,7 @@ class DimDialog(QDialog):
         self._k = s.factor()
         self.scale.valueChanged.connect(self._rescale)
         self.unit.currentTextChanged.connect(self._rescale)
-        self.style.currentTextChanged.connect(self._toggle)
+        self.style.currentIndexChanged.connect(self._style_changed)
         self.fixed_ext.toggled.connect(self._toggle)
         self.arrow.currentIndexChanged.connect(self._toggle)
         for w in self._mine:
@@ -257,19 +274,123 @@ class DimDialog(QDialog):
             w.setValue(w.value() * r)
 
     def _toggle(self, *_):
-        mine = self.style.currentText() == MY
-        for w in self._mine:
-            w.setEnabled(mine)
-        if mine:
-            self.fixed_ext_len.setEnabled(self.fixed_ext.isChecked())
-            self.dim_extend.setEnabled(self.arrow.currentData() in TICKS)
+        mine = self.style.currentData() is None
+        self.fixed_ext_len.setEnabled(self.fixed_ext.isChecked())
+        self.dim_extend.setEnabled(self.arrow.currentData() in TICKS)
         self.info.setVisible(not mine)
+        self.save_btn.setEnabled(not mine)
         self._pv_timer.start()
+
+    # ---- stiller ----
+    def _fill_styles(self, current):
+        doc = self.ed.cad.doc
+        d = default_style(doc)
+        self.style.blockSignals(True)
+        self.style.clear()
+        self.style.addItem(MY + ("" if d else "  — varsayılan"), None)
+        for n in sorted((x.dxf.name for x in doc.dimstyles if x.dxf.name != STYLE), key=str.lower):
+            self.style.addItem(n + ("  — varsayılan" if n == d else ""), n)
+        i = self.style.findData(current)
+        self.style.setCurrentIndex(i if i >= 0 else 0)
+        self.style.blockSignals(False)
+
+    def _style_changed(self, *_):
+        name = self.style.currentData()
+        if name == self._cur_style:
+            return
+        if self._cur_style is None:
+            self._my = self.settings()
+        self._cur_style = name
+        if name is None:
+            if self._my is not None:
+                self._load(self._my)
+        else:
+            self._load(load_style(self.ed.cad.doc, name, self.settings()))
+        self._toggle()
+
+    def _load(self, s):
+        """Ayarları pencereye yükler (ölçek ve birim değişmez)."""
+        self._loading = True
+        try:
+            for name in LENGTHS:
+                getattr(self, name).setValue(getattr(s, name))
+            self.dec.setValue(s.dec)
+            self.lfac.setValue(s.lfac)
+            for w, val in ((self.arrow, s.arrow), (self.text_pos, s.text_pos), (self.text_align, s.text_align),
+                           (self.dsep, s.dsep), (self.clr_dim, s.clr_dim), (self.clr_ext, s.clr_ext),
+                           (self.clr_text, s.clr_text)):
+                i = w.findData(val)
+                w.setCurrentIndex(i if i >= 0 else 0)
+            self.fixed_ext.setChecked(s.fixed_ext)
+            self.suffix.setText(s.suffix)
+            if self.text_style.findText(s.text_style) >= 0:
+                self.text_style.setCurrentText(s.text_style)
+        finally:
+            self._loading = False
+
+    def save_to_style(self, name):
+        """Değerleri name stiline yazar (geri alınabilir); bu alandaki o stildeki ölçüleri yeniden çizer."""
+        doc = self.ed.cad.doc
+        s = self.settings()
+        s.style = name
+        ds, old = save_style(doc, name, s)
+        new = ds.dxfattribs(drop={"handle", "owner"})
+        dims = [e for e in self.ed.space if e.dxftype() in DIM_TYPES and e.dxf.get("dimstyle") == name]
+        olds, news = rerender(dims)
+        if self.ed.dim.style == name:       # bu stille çizilen yeni ölçüler de güncel değerlerle başlasın
+            load_style(doc, name, self.ed.dim)
+        self.ed.replace(olds, news, select_new=False,
+                        hooks=(lambda: restore_style(doc, name, old), lambda: restore_style(doc, name, new)))
+        return len(olds)
+
+    def _save_clicked(self):
+        name = self.style.currentData()
+        if not name:
+            return
+        n = self.save_to_style(name)
+        self.ed.message.emit(f"\"{name}\" stili kaydedildi" + (f"; {n} ölçü güncellendi." if n else "."))
+
+    def _new_clicked(self):
+        name, ok = QInputDialog.getText(self, "Yeni ölçü stili", "Stil adı:")
+        self.create_style(name if ok else "")
+
+    def create_style(self, name):
+        name = (name or "").strip()
+        doc = self.ed.cad.doc
+        if not name:
+            return False
+        bad = set('<>/\\":;?*|,=`')
+        if any(c in bad for c in name) or name.upper() == STYLE:
+            QMessageBox.warning(self, "Yeni ölçü stili", "Bu ad kullanılamaz.")
+            return False
+        if name in doc.dimstyles:
+            QMessageBox.warning(self, "Yeni ölçü stili", f"\"{name}\" adında bir stil zaten var. "
+                                "Değiştirmek için onu seçip \"Stile kaydet\" kullanın.")
+            return False
+        self.save_to_style(name)
+        self._cur_style = name              # yeni stil şu anki değerlerle: seçince yeniden yüklemeye gerek yok
+        if self.style.currentData() is None:
+            self._my = self.settings()
+        self._fill_styles(name)
+        self._toggle()
+        self.ed.message.emit(f"\"{name}\" ölçü stili oluşturuldu.")
+        return True
+
+    def _default_clicked(self):
+        name = self.style.currentData()
+        doc = self.ed.cad.doc
+        set_default_style(doc, name)
+        self.ed.cad.modified = True
+        s = self.settings()
+        s.save_prefs()                      # biçim ve kâğıt boyutları yeni çizimler için de
+        s.save_paper_prefs()
+        self._fill_styles(name)
+        self.ed.message.emit(f"Varsayılan ölçü stili: {name or 'Ayarlarım'} (dosyayla birlikte kaydedilir).")
 
     def settings(self):
         """Penceredeki değerlerle ayarların bir kopyası (önizleme ve kabul için)."""
         s = copy.copy(self.ed.dim)
-        s.style = None if self.style.currentText() == MY else self.style.currentText()
+        s.style = self.style.currentData()
         s.scale, s.unit, s.dec, s.lfac = self.scale.value(), self.unit.currentText(), self.dec.value(), self.lfac.value()
         for name in LENGTHS:
             setattr(s, name, getattr(self, name).value())
@@ -284,35 +405,13 @@ class DimDialog(QDialog):
         self.pv_scene.clear()
         s = self.settings()
         try:
-            if s.style:                      # dosyanın stili: önizleme o stille
-                doc = self._style_preview(s.style)
-            else:
-                doc = preview_doc(s)
+            doc = preview_doc(s)             # stil seçiliyken de değerleri pencerede: aynı çizim
             _render(doc, self.pv_scene)
         except Exception as ex:              # önizleme pencereyi bozmasın
             self.pv_scene.addText(f"Önizleme çizilemedi: {ex}").setDefaultTextColor(QColor("white"))
         r = self.pv_scene.itemsBoundingRect()
         self.pv_scene.setSceneRect(r.adjusted(-r.width() * 0.05, -r.height() * 0.05, r.width() * 0.05, r.height() * 0.05))
         self._fit()
-
-    def _style_preview(self, name):
-        import ezdxf
-        src = self.ed.cad.doc.dimstyles.get(name)
-        doc = ezdxf.new(setup=True)
-        st = doc.dimstyles.new(name) if name not in doc.dimstyles else doc.dimstyles.get(name)
-        for k, v in src.dxfattribs().items():
-            if k not in ("handle", "owner", "name") and not k.endswith("_handle"):
-                try:
-                    st.dxf.set(k, v)
-                except Exception:
-                    pass
-        h = float(src.dxf.get("dimtxt", 2.5) or 2.5) * float(src.dxf.get("dimscale", 1) or 1)
-        msp = doc.modelspace()
-        W, H = 16 * h, 8 * h
-        msp.add_lwpolyline([(0, 0), (W, 0), (W, H), (0, H)], close=True)
-        msp.add_linear_dim(base=(0, H + 4 * h), p1=(0, H), p2=(W, H), dimstyle=name).render()
-        msp.add_linear_dim(base=(-4 * h, 0), p1=(0, 0), p2=(0, H), angle=90, dimstyle=name).render()
-        return doc
 
     def _fit(self):
         self.pv.resetTransform()

@@ -143,6 +143,60 @@ dd.style.setCurrentText("PROJE"); dd.scope.setCurrentIndex(dd.scope.findData("al
 ok(all(d.dxf.dimstyle == "PROJE" and not DSO(d).dimstyle_attribs and blk(d) == "OPEN" for d in dims()), "dosya stiline geçti, geçersiz kılmalar kalktı, uç stilden (OPEN)")
 ed.dim.style = None
 
+# ---- stil kaydetme, varsayılan ----
+from cadapp.dimension import default_style, DimSettings as DS2
+doc = w.cad.doc
+for e in list(msp):
+    if e.dxftype() in DIM_TYPES: msp.delete_entity(e)
+ed.index.built = False
+ed.dim.style = None
+dd = DimDialog(ed, w)
+dd.arrow.setCurrentIndex(dd.arrow.findData("DOTBLANK")); dd.text_pos.setCurrentIndex(dd.text_pos.findData("below"))
+dd.text_gap.setValue(33); dd.suffix.setText(" m")
+ok(dd.create_style("MIMARI"), "yeni stil oluşturuldu")
+st = doc.dimstyles.get("MIMARI")
+ok(st.dxf.dimblk.upper().lstrip("_") == "DOTBLANK" and st.dxf.dimtad == 4 and abs(st.dxf.dimgap - 33) < 1e-9 and st.dxf.dimpost == "<> m",
+   f"stil tablosunda değerler: {st.dxf.dimblk} {st.dxf.dimtad} {st.dxf.dimgap} {st.dxf.dimpost}")
+ok(dd.style.currentData() == "MIMARI" and dd.save_btn.isEnabled(), "yeni stil seçili, Stile kaydet açık")
+# Ayarlarım'a dönünce önceki değerler geri gelir, stile dönünce stilin değerleri
+dd.style.setCurrentIndex(dd.style.findData(None)); dd.text_gap.setValue(10)
+dd.style.setCurrentIndex(dd.style.findData("MIMARI"))
+ok(abs(dd.text_gap.value() - 33) < 1e-6 and dd.arrow.currentData() == "DOTBLANK", "stil seçilince değerleri pencereye geldi")
+dd.accept()
+say("dli", "0,0", "2000,0", "1000,400", "")
+m = dims()[-1]
+ok(m.dxf.dimstyle == "MIMARI" and not DSO(m).dimstyle_attribs, "değiştirilmemiş stille çizilen ölçüde geçersiz kılma yok")
+# stili değiştir → o stildeki ölçü güncellenir; geri al stili ve ölçüyü eski haline getirir
+dd = DimDialog(ed, w)
+ok(dd.style.currentData() == "MIMARI", "pencere stili hatırlıyor")
+dd.arrow.setCurrentIndex(dd.arrow.findData("BOXFILLED")); n = dd.save_to_style("MIMARI"); dd.reject()
+m2 = dims()[-1]
+ok(n == 1 and doc.dimstyles.get("MIMARI").dxf.dimblk.upper().lstrip("_") == "BOXFILLED", "stile kaydet: stil ve 1 ölçü güncellendi")
+ed.undo()
+ok(doc.dimstyles.get("MIMARI").dxf.dimblk.upper().lstrip("_") == "DOTBLANK", "geri al: stil eski değerine döndü")
+ed.redo()
+ok(doc.dimstyles.get("MIMARI").dxf.dimblk.upper().lstrip("_") == "BOXFILLED", "yinele: stil yeni değerde")
+# değiştirilmiş değerle (stile kaydetmeden) çizilen ölçüye geçersiz kılma yazılır
+ed.dim.text_gap = 99
+say("dli", "0,1000", "2000,1000", "1000,1400", "")
+ok(abs(DSO(dims()[-1]).get("dimgap") - 99) < 1e-9, "stilden farklı değer ölçüye geçersiz kılma olarak yazıldı")
+# varsayılan yap → dosyada kalır, yeniden açınca o stille başlar
+dd = DimDialog(ed, w); dd.style.setCurrentIndex(dd.style.findData("MIMARI")); dd._default_clicked()
+ok(default_style(doc) == "MIMARI" and "varsayılan" in dd.style.currentText(), "varsayılan yapıldı")
+dd.reject()
+p2 = os.path.join(tmp, "stil.dxf"); doc.saveas(p2)
+r = DS2(ezdxf.readfile(p2))
+ok(r.style == "MIMARI" and r.arrow == "BOXFILLED" and r.text_pos == "below" and r.suffix == " m", f"DXF açılınca varsayılan stil: {r.style} {r.arrow} {r.text_pos} {r.suffix!r}")
+if conv:
+    from cadapp.document import CadDocument
+    d4 = CadDocument.open(p2); t, dwg_tmp, _ = d4.prepare_dwg(); dwg2 = os.path.join(tmp, "stil.dwg"); d4.commit_dwg(dwg_tmp, dwg2)
+    r = DS2(CadDocument.open(dwg2).doc)
+    ok(r.style == "MIMARI" and r.arrow == "BOXFILLED" and r.suffix == " m" and r.text_pos == "below", f"DWG açılınca varsayılan stil: {r.style} {r.arrow} {r.suffix!r}")
+# yeni çizim: biçim ve kâğıt boyutları hatırlandı
+r = DS2(ezdxf.new())
+ok(r.style is None and r.arrow == "BOXFILLED" and abs(r.text_gap / r.factor() - 99 / 50) < 1e-6, f"yeni çizimde değerler: {r.arrow} {r.text_gap}")
+ed.dim.style = None
+
 # tarama penceresi: görseller, arama, seçim
 from cadapp.drawmore import HatchDialog, hatch_patterns
 hd = HatchDialog(w, ed)
