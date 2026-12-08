@@ -32,6 +32,8 @@ def main():
     test = "--selftest" in sys.argv[1:]
     sys.argv = [sys.argv[0]] + args
     app = QApplication(sys.argv)
+    from .feedback import install_excepthook
+    install_excepthook()                                # hatalar geri bildirime eklenebilsin
     app.setApplicationName("AnarcoCAD")
     files = [str(Path(a).resolve()) for a in sys.argv[1:] if not a.startswith("-") and Path(a).is_file()]
     server = None

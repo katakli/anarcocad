@@ -320,7 +320,18 @@ def _saveas(p):
     _acc(p, 1.6); p.drawLine(_pt(13, 20), _pt(21, 12)); p.drawLine(_pt(13, 20), _pt(13, 17)); p.drawLine(_pt(13, 20), _pt(16, 20))
 
 
-DRAWERS = {"new": _new, "open": _open, "save": _save, "saveas": _saveas, "xline": _xline, "ray": _xline, "spline": _spline, "leader": _leader, "polygon": _polygon, "ellipse": _ellipse, "point": _point, "hatch": _hatch,
+def _feedback(p):
+    """Konuşma balonu ve ünlem."""
+    _acc(p)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(3, 4, 18, 12), 3, 3)
+    p.drawPath(path)
+    p.drawPolyline(QPolygonF([_pt(8, 16), _pt(7, 21), _pt(12, 16)]))
+    p.drawLine(_pt(12, 7), _pt(12, 11))
+    _dot(p, 12, 13.6, 1.0)
+
+
+DRAWERS = {"feedback": _feedback, "new": _new, "open": _open, "save": _save, "saveas": _saveas, "xline": _xline, "ray": _xline, "spline": _spline, "leader": _leader, "polygon": _polygon, "ellipse": _ellipse, "point": _point, "hatch": _hatch,
            "fillet": _fillet, "chamfer": _chamfer, "array": _array, "break": _break, "join": _join, "matchprop": _matchprop,
            "pan": _pan, "fit": _fit, "print": _print, "line": _draw_line, "pline": _draw_pline, "rect": _draw_rect,
            "circle": _draw_circle, "arc": _draw_arc, "move": _move, "copy": _copy, "rotate": _rotate, "scale": _scale,

@@ -119,6 +119,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.oda_label)
         self.layers.layerToggled.connect(self._layer_toggled)
         self._menus()
+        self.statusBar().addPermanentWidget(self.feedback_btn)      # en sağda
         self._toolbar()
         self._snap_statusbar()
         self.resize(1280, 800)
@@ -301,7 +302,25 @@ class MainWindow(QMainWindow):
             a.setChecked(attr == "osnap")
             setattr(self, "act_" + attr, a)
         hm = self.menuBar().addMenu("&Yardım")
+        self._act(hm, "&Geri bildirim gönder…", self._feedback)
+        hm.addSeparator()
         self._act(hm, "AnarcoCAD &hakkında…", self._about)
+        # geri bildirim: durum çubuğunun en sağında, araçlardan ayrı. Menü çubuğu köşesi KDE global menüsünde
+        # (menü üst panele taşınınca) görünmüyor; durum çubuğu her sistemde pencerede kalır.
+        from PySide6.QtWidgets import QToolButton
+        fb = QToolButton(self)
+        fb.setText("Geri bildirim")
+        fb.setIcon(icons.icon("feedback"))
+        fb.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        fb.setAutoRaise(True)
+        fb.setToolTip("Çalışmayan, eksik ya da sıkıntılı bir şeyi bize bildirin")
+        fb.setStyleSheet("QToolButton { color: #2f80ed; font-weight: bold; padding: 2px 8px; }")
+        fb.clicked.connect(self._feedback)
+        self.feedback_btn = fb
+
+    def _feedback(self):
+        from .feedback import FeedbackDialog
+        FeedbackDialog(self).exec()
 
     def _about(self):
         from . import __author__, __url__, __vendor__, __version__
