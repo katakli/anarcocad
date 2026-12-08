@@ -25,6 +25,9 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--warm":      # arka plan önbellek ısıtıcısı: arayüzsüz
         from .warmup import run_worker
         sys.exit(run_worker(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] in ("--convert", "--script"):     # arayüzsüz dönüştürme / komut dosyası
+        from .cli import run
+        sys.exit(run(sys.argv[1:]))
     args = [a for a in sys.argv[1:] if a != "--selftest"]
     test = "--selftest" in sys.argv[1:]
     sys.argv = [sys.argv[0]] + args

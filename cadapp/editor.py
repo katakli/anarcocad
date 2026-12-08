@@ -3,7 +3,7 @@ import math
 
 from PySide6.QtCore import QObject, Signal
 
-from . import assoc, attribs, dimension, drawmore, measure, modify, modify2, printdialog, infinite, props, splinetool, vptools, texttool, tools  # noqa: F401  (araç modülleri tools.TOOLS'a kaydolur)
+from . import assoc, attribs, dimension, dimextra, drawmore, extras, layertools, measure, modify, modify2, blocklib, mleader, printdialog, refedit, pdfimport, dimbreak, shapes, tablo, xref, infinite, props, splinetool, vptools, texttool, tools  # noqa: F401  (araç modülleri tools.TOOLS'a kaydolur)
 from .geometry import seg_dist, SpatialIndex, nearest_on_seg, snap_points
 from .grips import MAX_GRIP_ENTITIES, GripTool, grips_for
 
@@ -55,6 +55,29 @@ ALIASES = {
     "ID": "id", "KOORDINAT": "id", "ZW": "zoomwin", "ZPENCERE": "zoomwin", "ZP": "zoomprev", "ZONCEKI": "zoomprev",
     "OP": "options", "OPTIONS": "options", "SECENEKLER": "options",
     "Z": "fit", "ZE": "fit", "ZOOM": "fit", "SIGDIR": "fit",
+    "HIDEOBJECTS": "hide", "HIDE": "hide", "GIZLE": "hide", "ISOLATEOBJECTS": "isolate", "ISO": "isolate", "IZOLE": "isolate",
+    "UNISOLATEOBJECTS": "unisolate", "UNISO": "unisolate", "GOSTER": "unisolate", "SELECTSIMILAR": "selsimilar", "SS": "selsimilar", "BENZERSEC": "selsimilar",
+    "QSELECT": "qselect", "QS": "qselect", "HIZLISEC": "qselect", "LENGTHEN": "lengthen", "LEN": "lengthen", "UZUNLUK": "lengthen",
+    "OVERKILL": "overkill", "OV": "overkill", "CAKISAN": "overkill",
+    "LAYISO": "layiso", "LAYUNISO": "layuniso", "LAYOFF": "layoff", "LAYFRZ": "layfrz", "LAYLCK": "laylck", "LAYULK": "layulk", "LAYON": "layon", "LAYTHW": "laythw",
+    "DOR": "dimordinate", "DIMORDINATE": "dimordinate", "KOORDINATOLCU": "dimordinate", "DAR": "dimarc", "DIMARC": "dimarc", "YAYBOYU": "dimarc",
+    "DSP": "dimspace", "DIMSPACE": "dimspace", "OLCUARALIK": "dimspace",
+    "DO": "donut", "DONUT": "donut", "HALKA": "donut", "REVCLOUD": "revcloud", "BULUT": "revcloud", "WIPEOUT": "wipeout", "MASKE": "wipeout",
+    "BO": "boundary", "BOUNDARY": "boundary", "SINIR": "boundary", "GD": "gradient", "GRADIENT": "gradient", "DEGRADE": "gradient",
+    "XA": "xattach", "XATTACH": "xattach", "XREFEKLE": "xattach", "XR": "xrefmgr", "XREF": "xrefmgr", "XREFYONETICI": "xrefmgr",
+    "WB": "wblock", "WBLOCK": "wblock", "BLOKYAZ": "wblock", "BL": "blocklib", "BLOCKLIBRARY": "blocklib", "BLOKKITAPLIGI": "blocklib",
+    "MLA": "mleaderalign", "MLEADERALIGN": "mleaderalign", "LEADERHIZALA": "mleaderalign", "MLC": "mleadercollect", "MLEADERCOLLECT": "mleadercollect", "LEADERTOPLA": "mleadercollect",
+    "MLD": "mleader", "MLEADER": "mleader", "COKLULEADER": "mleader", "MLS": "mleaderstyle", "MLEADERSTYLE": "mleaderstyle",
+    "TBL": "table", "TABLE": "table", "TABLO": "table", "TBD": "tableedit", "TABLEDIT": "tableedit", "TABLODUZENLE": "tableedit",
+    "DL": "datalink", "DATALINK": "datalink", "VERIBAGLA": "datalink", "DLU": "datalinkupdate", "DATALINKUPDATE": "datalinkupdate", "VERIGUNCELLE": "datalinkupdate",
+    "EATTEXT": "extract", "DATAEXTRACTION": "extract", "VERICIKAR": "extract",
+    "DIMBREAK": "dimbreak", "DBR": "dimbreak", "OLCUKES": "dimbreak", "DIMJOGGED": "dimjogged", "DJO": "dimjogged", "JOG": "dimjogged", "KIRIKYARICAP": "dimjogged",
+    "PDFIMPORT": "pdfimport", "PDFAL": "pdfimport", "IMPORTPDF": "pdfimport",
+    "REGEN": "regen", "RE": "regen", "YENIDENCIZ": "regen", "REGENALL": "regenall", "REA": "regenall",
+    "PUBLISH": "publish", "TOPLUBAS": "publish", "PDFBOOK": "publish",
+    "SCRIPT": "script", "SCR": "script", "KOMUTDOSYASI": "script",
+    "REFEDIT": "refedit", "BLOKDUZENLE": "refedit", "BEDIT": "refedit", "REFCLOSE": "refclose", "BLOKKAPAT": "refclose", "BCLOSE": "refclose",
+    "LAYMCH": "laymch", "LAYMCUR": "laymcur", "LAYCUR": "laycur", "LAYMRG": "laymrg", "LAYERSTATE": "layerstate", "LAS": "layerstate", "KATMANDURUMU": "layerstate",
 }
 SNAP_LABELS = {"uç": "uç nokta", "orta": "orta nokta", "merkez": "merkez", "çeyrek": "çeyrek nokta", "kesişim": "kesişim", "ekleme": "ekleme noktası",
                "dik": "dik (perpendicular)", "uzantı": "uzantı", "paralel": "paralel", "teğet": "teğet", "yakın": "en yakın", "nokta": "nokta (node)", "-": "yok (bu nokta için yakalama kapalı)"}
@@ -89,6 +112,8 @@ class Editor(QObject):
     printRequested = Signal()
     dialogRequested = Signal(str)       # 'textstyle' / 'linetypes' / 'textedit'
     panRequested = Signal()
+    layersChanged = Signal()           # katman durumları programla değişti (katman aracı / durum geri yükleme)
+    modesChanged = Signal()            # nesne yakalama / ortho açıldı-kapandı (F3, F8, OS komutu)
 
     def __init__(self, cad, space=None):
         super().__init__()
@@ -101,6 +126,9 @@ class Editor(QObject):
         self._snap_ent = {}            # son yakalanan noktalar -> nesne (ölçü bağı için)
         self.assoc_on = True           # ölçüleri nesnelere bağla
         self.selection = []
+        self.pick_top = False          # True: örtüşen nesnelerde en üstte çizileni seç (aksi halde en yakın)
+        self._cycle = None             # seçim döngüsü: (nokta, adaylar, sıra)
+        self.sel_mode = None           # yazılı seçim modu: {"mode": "F"/"WP"/"CP", "pts": [...]}
         self.layer = "0"
         self.cur_color, self.cur_linetype, self.cur_lineweight = props.BYLAYER_COLOR, props.BYLAYER, props.LW_BYLAYER
         self.poly_n, self.poly_inscribed = 6, True
@@ -137,24 +165,67 @@ class Editor(QObject):
             self.index.build(self.space)
 
     def _selectable(self, e):
+        if e.dxf.get("invisible", 0):
+            return False                              # gizlenmiş nesne seçilmez
+        re_ = getattr(self, "refedit", None)
+        if re_ is not None and id(e) in re_["outside"]:
+            return False                              # blok yerinde düzenlenirken çizimin geri kalanı kilitli
         try:
             layer = self.cad.doc.layers.get(e.dxf.layer)
             return layer.is_on() and not layer.is_frozen() and not layer.is_locked()
         except Exception:
             return True
 
-    def pick(self, pt, tol):
+    def pick_candidates(self, pt, tol):
+        """İmlecin altındaki (tol içindeki) seçilebilir nesneler: [(mesafe, nesne)]."""
         self.ensure_index()
-        best, best_key = None, None
+        out = []
         for e, g in self.index.query((pt[0] - tol, pt[1] - tol, pt[0] + tol, pt[1] + tol)):
             if not self._selectable(e):
                 continue
             d = g.distance(pt)
             if d <= tol:
-                key = (d, (g.bbox[2] - g.bbox[0]) * (g.bbox[3] - g.bbox[1]))
-                if best_key is None or key < best_key:
-                    best, best_key = e, key
-        return best
+                out.append((d, (g.bbox[2] - g.bbox[0]) * (g.bbox[3] - g.bbox[1]), e))
+        return out
+
+    @staticmethod
+    def _draw_rank(e):
+        try:
+            return int(e.dxf.handle, 16)          # çizim sırası ≈ oluşturma sırası (tutamak sayısı artar)
+        except Exception:
+            return 0
+
+    def pick(self, pt, tol):
+        """Tıklanan nesne. pick_top kapalıyken en yakın (eşitse küçük kutulu), açıkken en üstte çizilen."""
+        c = self.pick_candidates(pt, tol)
+        if not c:
+            return None
+        if self.pick_top:
+            return max(c, key=lambda t: self._draw_rank(t[2]))[2]
+        return min(c, key=lambda t: (t[0], t[1]))[2]
+
+    def pick_all(self, pt, tol):
+        """İmleç altındaki tüm nesneler, pick'in seçeceği en başta (seçim döngüsü için)."""
+        c = self.pick_candidates(pt, tol)
+        if self.pick_top:
+            c.sort(key=lambda t: -self._draw_rank(t[2]))
+        else:
+            c.sort(key=lambda t: (t[0], t[1]))
+        return [t[2] for t in c]
+
+    def cycle_pick(self, pt, tol):
+        """Aynı yere tekrar tıklayınca (ya da Shift+Boşluk) bir sonraki nesneyi seçer; tek nesne varsa onu."""
+        cyc = self._cycle
+        if cyc and math.hypot(cyc[0][0] - pt[0], cyc[0][1] - pt[1]) <= tol:
+            lst, i = cyc[1], (cyc[2] + 1) % len(cyc[1])
+            lst = [e for e in lst if e.is_alive] or lst
+        else:
+            lst, i = self.pick_all(pt, tol), 0
+        if not lst:
+            self._cycle = None
+            return None
+        self._cycle = (pt, lst, i % len(lst))
+        return lst[i % len(lst)]
 
     def select_window(self, rect, crossing):
         self.ensure_index()
@@ -166,6 +237,60 @@ class Editor(QObject):
             if (inside or (crossing and g.touches(rect))) and self._selectable(e):
                 out.append(e)
         return out
+
+    def select_fence(self, pts):
+        """Çit çizgisinin değdiği nesneler."""
+        self.ensure_index()
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        rect = (min(xs), min(ys), max(xs), max(ys))
+        return [e for e, g in self.index.query(rect) if self._selectable(e) and g.hits_polyline(pts)]
+
+    def select_polygon(self, poly, crossing):
+        """Pencere çokgeni (WP: tamamen içinde) ya da değen çokgen (CP: içinde ya da çizgisine değen)."""
+        self.ensure_index()
+        xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+        rect = (min(xs), min(ys), max(xs), max(ys))
+        closed = list(poly) + [poly[0]]
+        out = []
+        for e, g in self.index.query(rect):
+            if not self._selectable(e):
+                continue
+            if g.inside_polygon(poly) or (crossing and (g.hits_polyline(closed) or self._poly_in_geo(g, poly[0]))):
+                out.append(e)
+        return out
+
+    @staticmethod
+    def _poly_in_geo(g, p):
+        """Çokgenin bir köşesi nesnenin dolu bölgesinde mi (CP çokgeni dolgunun içindeyse)."""
+        return g.distance(p) == 0.0
+
+    # ---- yazılı seçim modları (F: çit, WP/CP: çokgen) ----
+    SEL_MODES = {"F": "Çit", "FENCE": "Çit", "CIT": "Çit", "WP": "Pencere çokgeni", "CP": "Değen çokgen"}
+
+    def begin_sel_mode(self, key):
+        self.sel_mode = {"mode": {"FENCE": "F", "CIT": "F"}.get(key, key), "pts": []}
+        self.message.emit(f"{self.SEL_MODES[key]}: noktaları tıklayın/yazın, Enter: tamam, Esc: iptal")
+        self.toolChanged.emit()
+
+    def sel_mode_point(self, p):
+        if self.sel_mode:
+            if not self.sel_mode["pts"] or p != self.sel_mode["pts"][-1]:
+                self.sel_mode["pts"].append(p)
+            self.toolChanged.emit()
+
+    def finish_sel_mode(self):
+        m, self.sel_mode = self.sel_mode, None
+        if m is None:
+            return []
+        pts = m["pts"]
+        if m["mode"] == "F":
+            ents = self.select_fence(pts) if len(pts) >= 2 else []
+        else:
+            ents = self.select_polygon(pts, m["mode"] == "CP") if len(pts) >= 3 else []
+        self.set_selection(ents, add=True)
+        self.message.emit(f"{len(ents)} nesne seçildi")
+        self.toolChanged.emit()
+        return ents
 
     def set_selection(self, ents, add=False):
         cur = list(self.selection) if add else []
@@ -232,39 +357,67 @@ class Editor(QObject):
         def offer(prio, x, y, kind, ent=None):
             nonlocal best, best_e
             d = math.hypot(x - pt[0], y - pt[1])
-            if kind in ("dik", "teğet"):      # imleç nesneye yakınken, nokta uzakta olabilir
-                prio, d = 1, 0.0
+            if kind in ("dik", "teğet") and not deferred_offer[0]:
+                # imleç nesnenin üstündeyken dik ayak / teğet noktası uzakta olabilir: nesneye yakınlık yeterli.
+                # Öncelik: imlecin dibindeki uç/orta/çeyrek… (0) > dik/teğet (0.5) > en yakın (1)
+                prio = 0.5
             elif d > ap:
                 return
             if best is None or (prio, d) < best[:2]:
                 best = (prio, d, (x, y, kind))
                 best_e = ent
 
-        for e, g in cands:
-            for x, y, kind in snap_points(e):
+        from . import osnap
+        deferred_offer = [False]          # ertelenmiş dik/teğet önerisi imlecin altındaki noktadır: normal uzaklık kuralı
+        self._per_prim = {}
+        near = []                         # imlece yakın analitik parçalar: (nesne, parça)
+        for e, g in cands[:200]:
+            pts_, prims_ = osnap.cached(e, g)
+            for x, y, kind in pts_:
                 if kind in kinds:
                     offer(0, x, y, kind, e)
-        segs = []                         # imlece yakın doğru parçaları (kesişim ve yakın için)
-        for e, g in cands[:60]:
-            if g.boxlike:
-                continue
-            for pts in g.lines:
-                for a, b in zip(pts, pts[1:]):
-                    if min(a[0], b[0]) - ap <= pt[0] <= max(a[0], b[0]) + ap and min(a[1], b[1]) - ap <= pt[1] <= max(a[1], b[1]) + ap:
-                        segs.append((id(e), a, b))
+            if len(near) < 400:
+                near += [(e, p) for p in prims_ if osnap.prim_near(p, pt, ap)]
+        segs = [(id(e), a, b) for e, p in near for a, b in osnap.as_lines(p)]   # uzantı / paralel kılavuzları için
         if "kesişim" in kinds:
-            for i, (ia, a, b) in enumerate(segs):
-                for ib, c, d in segs[i + 1:]:
-                    if ia != ib and (r := modify.seg_seg(a, b, c, d)):
-                        offer(0, a[0] + (b[0] - a[0]) * r[0], a[1] + (b[1] - a[1]) * r[0], "kesişim")
+            for i, (e1, p1) in enumerate(near):
+                for e2, p2 in near[i + 1:]:
+                    for q in osnap.intersections(p1, p2):
+                        offer(0, q[0], q[1], "kesişim", e1)
         if "yakın" in kinds:
-            for _i, a, b in segs:
-                q = nearest_on_seg(pt, a, b)
-                offer(1, q[0], q[1], "yakın")
+            for e, p in near:
+                q = osnap.nearest(p, pt)
+                if q:
+                    offer(1, q[0], q[1], "yakın", e)
         last = self.tool.last() if self.tool else None
+        deferring = getattr(self.tool, "defers_per", False) and (last is None or getattr(self.tool, "_defer_per", None) is not None)
+        if deferring and ("dik" in kinds or "teğet" in kinds):
+            # ertelenmiş dik/teğet: nokta nesneye tıklanır; sonraki nokta gelince gerçek dik ayağa / teğet noktasına kayar.
+            # İkinci nokta da çembere teğetse iki çembere ortak teğet çizilir. Yayda ikisi de açıksa teğet öncelikli.
+            for e, p in near:
+                q = osnap.nearest(p, pt)
+                if not q or p[0] == "P":
+                    continue
+                if "teğet" in kinds and p[0] == "A":
+                    kind = "teğet"
+                elif "dik" in kinds and last is None:
+                    kind = "dik"
+                else:
+                    continue
+                self._per_prim[(round(q[0], 9), round(q[1], 9))] = (kind, p)
+                deferred_offer[0] = True
+                offer(0.5, q[0], q[1], kind, e)
+                deferred_offer[0] = False
+        if getattr(self.tool, "_defer_per", None) is not None:
+            last = None                       # son nokta henüz kesin değil: ondan dik/teğet hesaplanmaz
         if last and ("dik" in kinds or "teğet" in kinds):             # son noktaya göre: dik ayak ve teğet noktaları
-            for e, g in cands:
-                self._offer_from_last(e, g, last, kinds, offer)
+            for e, p in near:
+                if "dik" in kinds:
+                    for q in osnap.perpendiculars(p, last):
+                        offer(0, q[0], q[1], "dik", e)
+                if "teğet" in kinds:
+                    for q in osnap.tangents(p, last):
+                        offer(0, q[0], q[1], "teğet", e)
         if "uzantı" in kinds or "paralel" in kinds:
             self._acquire_and_offer(pt, ap, kinds, cands, segs, last, offer)
         if best and best_e is not None:                  # hangi nesneye yakalandı (ölçü bağı için)
@@ -353,6 +506,70 @@ class Editor(QObject):
                     if 0.0 <= u <= 1.0:
                         offer(0, a[0] + u * dx, a[1] + u * dy, "dik", e)
 
+    def point_input(self, p):
+        """Araca nokta verir (tık ya da yazılan koordinat). Ertelenmiş dik/teğet: ilk nokta bir nesneye 'dik' ya da 'teğet'
+        ile verildiyse, sonraki nokta gelince ilk nokta gerçek dik ayağa / teğet noktasına taşınır. İki nokta da çembere
+        teğetse ortak teğet çizilir."""
+        tool = self.tool
+        if tool is None:
+            return
+        from . import osnap
+        first = tool.last() is None
+        hit = self.snap_hit
+        rec = None
+        if (hit is not None and hit[2] in ("dik", "teğet") and math.dist(hit[:2], p[:2]) < 1e-12
+                and getattr(tool, "defers_per", False)):                # yalnız gerçekten o yakalamayla verilen nokta
+            rec = getattr(self, "_per_prim", {}).get((round(hit[0], 9), round(hit[1], 9)))
+        d = getattr(tool, "_defer_per", None)
+        if d is not None:
+            tool._defer_per = None
+            if rec and rec[0] == "teğet" and d["kind"] == "teğet" and rec[1] != d["prim"]:   # başka bir çember: ortak teğet
+                sols = osnap.common_tangents(d["prim"], rec[1])
+                if sols:
+                    t1, t2 = min(sols, key=lambda s_: math.dist(s_[0], d["pick"]) + math.dist(s_[1], p))
+                    tool.pts[-1], p = t1, t2
+                else:
+                    self.message.emit("Bu iki yay/çemberin ortak teğeti yok; tıklanan noktalar kullanıldı.")
+            else:
+                q = osnap.resolve_deferred(d["kind"], d["prim"], d["pick"], p)
+                if q and tool.pts:
+                    tool.pts[-1] = q
+                else:
+                    self.message.emit(("Dik ayak nesnenin dışında kalıyor" if d["kind"] == "dik" else "Bu noktadan teğet çizilemiyor (nokta çemberin içinde)")
+                                      + "; tıklanan nokta kullanıldı.")
+            rec = None
+        tool.on_point(p)
+        if rec is not None and first and self.tool is tool and tool.pts and tool.pts[-1] == p:
+            tool._defer_per = {"kind": rec[0], "prim": rec[1], "pick": tuple(p)}
+            self.message.emit(f"Ertelenmiş {'dik' if rec[0] == 'dik' else 'teğet'}: sonraki noktayı verin, başlangıç ona göre ayarlanacak.")
+
+    def tool_preview(self, cur):
+        """Araç önizlemesi; ertelenmiş dik/teğette başlangıç imlece göre canlı hesaplanmış gösterilir."""
+        tool = self.tool
+        if tool is None:
+            return []
+        d = getattr(tool, "_defer_per", None)
+        if d is None or not tool.pts:
+            return tool.preview(cur)
+        from . import osnap
+        start = None
+        h = self.snap_hit
+        rec = getattr(self, "_per_prim", {}).get((round(h[0], 9), round(h[1], 9))) if h and h[2] == "teğet" else None
+        if rec and rec[0] == "teğet" and d["kind"] == "teğet" and rec[1] != d["prim"]:
+            sols = osnap.common_tangents(d["prim"], rec[1])
+            if sols:
+                start, cur = min(sols, key=lambda s_: math.dist(s_[0], d["pick"]) + math.dist(s_[1], cur))
+        else:
+            start = osnap.resolve_deferred(d["kind"], d["prim"], d["pick"], cur)
+        if start is None:
+            return tool.preview(cur)
+        keep = tool.pts[-1]
+        tool.pts[-1] = start
+        try:
+            return tool.preview(cur)
+        finally:
+            tool.pts[-1] = keep
+
     def set_snap_override(self, kind):
         """Bir sonraki nokta için tek seferlik yakalama türü (None: kaldır)."""
         self.snap_override = {kind} if kind else None
@@ -384,6 +601,10 @@ class Editor(QObject):
                 self.toolChanged.emit()
 
     def cancel(self):
+        if self.sel_mode is not None:
+            self.sel_mode = None
+            self.toolChanged.emit()
+            return
         if self.tool:
             self.end_tool()
         else:
@@ -394,6 +615,19 @@ class Editor(QObject):
 
     def handle_text(self, text):
         text = text.strip()
+        if self.sel_mode is not None:                               # çit/çokgen toplanıyor
+            if not text:
+                self.finish_sel_mode()
+            elif norm_cmd(text) == "U":
+                self.sel_mode["pts"] = self.sel_mode["pts"][:-1]
+            else:
+                p = self.parse_point(text)
+                if p is not None:
+                    self.sel_mode_point(p)
+            return
+        if self.tool and self.tool.selecting and norm_cmd(text) in self.SEL_MODES:
+            self.begin_sel_mode(norm_cmd(text))
+            return
         if self.tool and norm_cmd(text) in SNAP_TOKENS:           # END, MID, PER… yazılınca bir sonraki nokta yakalanır
             self.set_snap_override(SNAP_TOKENS[norm_cmd(text)])
             return
@@ -430,11 +664,24 @@ class Editor(QObject):
             self.dimSettingsRequested.emit()
         elif cmd == "print":
             self.printRequested.emit()
-        elif cmd in ("textstyle", "linetypes", "textedit", "options"):
+        elif cmd in ("textstyle", "linetypes", "textedit", "options", "qselect", "layerstate"):
             self.dialogRequested.emit(cmd)
+        elif cmd in ("regen", "regenall"):
+            self.dialogRequested.emit(cmd)
+        elif cmd == "publish":
+            self.dialogRequested.emit("publish")
+        elif cmd == "script":
+            self.dialogRequested.emit("script_run")
+        elif cmd == "mleaderstyle":
+            self.dialogRequested.emit("mleader_style")
+        elif cmd == "blocklib":
+            self.dialogRequested.emit("block_library")
+        elif cmd == "xrefmgr":
+            self.dialogRequested.emit("xref_manager")
         elif cmd in ("osnap", "ortho"):
             setattr(self, cmd, not getattr(self, cmd))
             self.message.emit(f"{'Nesne yakalama' if cmd == 'osnap' else 'Ortho'}: {'AÇIK' if getattr(self, cmd) else 'KAPALI'}")
+            self.modesChanged.emit()
 
     def parse_point(self, text):
         """'x,y' mutlak, '@dx,dy' göreli, '@d<açı' kutupsal, 'd' doğrudan mesafe. Ondalık ayırıcı nokta."""
@@ -508,6 +755,17 @@ class Editor(QObject):
         self._idx_add(e)
         self._modified([e], [])
         return e
+
+    def add_entities(self, build):
+        """build(uzay, öznitelikler) → eklenen nesnelerin listesi; tek geri alınabilir işlem olarak kaydedilir."""
+        ents = [e for e in build(self.space, props.attribs(self)) if e is not None]
+        if not ents:
+            return []
+        self._push(([], [self._ref(e) for e in ents]))
+        for e in ents:
+            self._idx_add(e)
+        self._modified(ents, [])
+        return ents
 
     def create_dim(self, builder):
         """builder(msp, öznitelikler, stil, override) → DimStyleOverride; ölçüyü çizer ve geri alınabilir ekler."""
@@ -727,6 +985,10 @@ class Editor(QObject):
 
     def undo(self):
         self.end_tool()
+        re_ = getattr(self, "refedit", None)
+        if re_ is not None and len(self._undo) <= re_["undo_len"]:
+            self.message.emit("Blok düzenlenirken daha geriye alınamaz (önce REFCLOSE).")
+            return
         if not self._undo:
             self.message.emit("Geri alınacak işlem yok.")
             return

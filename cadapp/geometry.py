@@ -10,6 +10,85 @@ from ezdxf import bbox as ezbbox
 from ezdxf import path as ezpath
 
 CURVES = {"LINE", "ARC", "CIRCLE", "ELLIPSE", "LWPOLYLINE", "POLYLINE", "SPLINE"}
+
+# Blok tanımı başına içerik zarfı (blok koordinatında konveks örtü). Aynı bloğun her kopyası için içeriği yeniden açmak
+# yerine bu noktalar kopyanın matrisiyle dönüştürülür: döndürme/ölçek ne olursa olsun kutu tam çıkar.
+# Anahtar (belge, blok adı, içerik sayısı); dizin baştan kurulurken (REGEN, blok düzenleme) temizlenir.
+_BLOCK_HULL = {}
+
+
+def _hull(pts):
+    pts = sorted(set(pts))
+    if len(pts) <= 2:
+        return pts
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for p in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(hi) >= 2 and cross(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    return lo[:-1] + hi[:-1]
+
+
+def _block_hull(doc, name, depth=0):
+    blk = doc.blocks.get(name)
+    if blk is None or depth > 16:                           # derinlik sınırı: kendine başvuran bozuk bloklara karşı
+        return None
+    key = (id(doc), name, len(blk))
+    if key in _BLOCK_HULL:
+        return _BLOCK_HULL[key]
+    from ezdxf import disassemble
+    pts, rest = [], []
+    try:
+        for e in blk:
+            t = e.dxftype()
+            if t == "ATTDEF":
+                continue
+            if t == "INSERT" and e.dxf.get("row_count", 1) <= 1 and e.dxf.get("column_count", 1) <= 1:
+                inner = _block_hull(doc, e.dxf.name, depth + 1)  # iç blok: kendi zarfı (önbellekten) dönüştürülür
+                if inner is not None:
+                    m = e.matrix44()
+                    for x, y in inner:
+                        v = m.transform((x, y, 0))
+                        pts.append((v.x, v.y))
+                    for a in e.attribs:
+                        rest.append(a)
+                    continue
+            rest.append(e)
+        for prim in disassemble.to_primitives(disassemble.recursive_decompose(rest)):
+            pts.extend((round(v.x, 9), round(v.y, 9)) for v in prim.vertices())
+        h = _hull(pts) if pts else []
+    except Exception:
+        h = None                                            # hesaplanamadı: eski (yavaş) yola düş
+    _BLOCK_HULL[key] = h
+    return h
+
+
+def insert_bbox(e):
+    """INSERT'ün sınır kutusu; blok zarfı önbellekten. None: önbellek yolu uygun değil (MINSERT vb.)."""
+    d = e.dxf
+    if d.get("row_count", 1) > 1 or d.get("column_count", 1) > 1 or e.doc is None:
+        return None
+    h = _block_hull(e.doc, d.name)
+    if h is None:
+        return None
+    m = e.matrix44()
+    xs, ys = [], []
+    for x, y in h:
+        v = m.transform((x, y, 0))
+        xs.append(v.x); ys.append(v.y)
+    if e.attribs:
+        a = ezbbox.extents(e.attribs, fast=True)
+        if a.has_data:
+            xs += [a.extmin.x, a.extmax.x]; ys += [a.extmin.y, a.extmax.y]
+    if not xs:
+        return ()                                           # boş blok
+    return (min(xs), min(ys), max(xs), max(ys))
 GRID = 128           # ızgara hücre sayısı (bir kenarda)
 BIG_CELLS = 400      # bundan fazla hücreye yayılan varlıklar "büyük" listesinde tutulur
 
@@ -50,21 +129,57 @@ def seg_hits_rect(a, b, rect):
     return True
 
 
+def point_in_poly(poly, p):
+    """Nokta çokgenin içinde mi (ışın yöntemi)."""
+    x, y, n, inside = p[0], p[1], len(poly), False
+    j = n - 1
+    for i in range(n):
+        xi, yi, xj, yj = poly[i][0], poly[i][1], poly[j][0], poly[j][1]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-300) + xi:
+            inside = not inside
+        j = i
+    return inside
+
+
+def seg_cross(a, b, c, d):
+    """a-b ile c-d doğru parçaları kesişiyor mu."""
+    def o(p, q, r):
+        return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    d1, d2, d3, d4 = o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d)
+    return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and d1 != d2 and d3 != d4
+
+
 class Geo:
     """Tek varlığın geometrisi. Blok/ölçü içeriği (lines/boxes) pahalıdır: ilk kullanımda hesaplanır."""
-    __slots__ = ("bbox", "_lines", "boxlike", "hit_box", "_boxes", "_loader")
+    __slots__ = ("bbox", "_lines", "boxlike", "hit_box", "_boxes", "_loader", "_fills", "_osnap")
 
-    def __init__(self, bbox, lines, boxlike, hit_box=True, boxes=(), loader=None):
+    def __init__(self, bbox, lines, boxlike, hit_box=True, boxes=(), loader=None, fills=()):
         # hit_box: kutunun içi de tıklanabilir (metin/hatch). Blok/ölçü gibi geniş kutulu
         # varlıklarda False: yalnız gerçek çizgilere yakın tıklama seçer.
         # boxes: blok içi metin kutuları (içi tıklanabilir). loader: (lines, boxes) üreten tembel hesap.
         self.bbox, self._lines, self.boxlike, self.hit_box, self._boxes, self._loader = bbox, lines, boxlike, hit_box, boxes, loader
+        # fills: dolu çokgenler (düz tarama, SOLID, döndürülmüş yazı kutusu): içi tıklanabilir; birden çok çokgen çift-tek kuralıyla (adalar)
+        self._fills = fills
 
     def _load(self):
         ld, self._loader = self._loader, None
-        lines, boxes = ld()
+        res = ld()
+        lines, boxes = res[0], res[1]
         if lines is not None:
             self._lines, self._boxes = lines, boxes
+            if len(res) > 2:
+                self._fills = res[2]
+
+    @property
+    def fills(self):
+        if self._loader:
+            self._load()
+        return self._fills
+
+    def in_fill(self, p):
+        """Nokta dolu bölgenin içinde mi (çift-tek kuralı: adalar delik sayılır)."""
+        f = self.fills
+        return bool(f) and sum(point_in_poly(q, p) for q in f) % 2 == 1
 
     @property
     def lines(self):
@@ -82,6 +197,8 @@ class Geo:
         """Pencereye gerçekten değiyor mu (kutu örtüşmesi yetmez; çizgilerden biri pencereye girmeli)."""
         if self.boxlike and self.hit_box:
             return True
+        if self.fills and self.in_fill((rect[0], rect[1])):
+            return True
         for b in self.boxes:
             if b[0] <= rect[2] and b[2] >= rect[0] and b[1] <= rect[3] and b[3] >= rect[1]:
                 return True
@@ -91,6 +208,35 @@ class Geo:
                     return True
         return False
 
+    def hits_polyline(self, pl):
+        """Çit (fence) çizgisine değiyor mu."""
+        for a, b in zip(pl, pl[1:]):
+            r = (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+            if r[0] > self.bbox[2] or r[2] < self.bbox[0] or r[1] > self.bbox[3] or r[3] < self.bbox[1]:
+                continue
+            if self.boxlike and self.hit_box:
+                if seg_hits_rect(a, b, self.bbox):
+                    return True
+                continue
+            for pts in self.lines:
+                for c, d in zip(pts, pts[1:]):
+                    if seg_cross(a, b, c, d) or (seg_dist(c, a, b) < 1e-12) or (seg_dist(d, a, b) < 1e-12):
+                        return True
+            for bx in self.boxes:
+                if seg_hits_rect(a, b, bx):
+                    return True
+            if self.fills and (self.in_fill(a) or self.in_fill(b)):
+                return True
+        return False
+
+    def inside_polygon(self, poly):
+        """Tüm geometri çokgenin içinde mi."""
+        x0, y0, x1, y1 = self.bbox
+        if not all(point_in_poly(poly, c) for c in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))):
+            pts = [q for pl in self.lines for q in pl]
+            return bool(pts) and all(point_in_poly(poly, q) for q in pts)
+        return True
+
     def distance(self, p):
         if self.boxlike and self.hit_box:
             x0, y0, x1, y1 = self.bbox
@@ -99,6 +245,8 @@ class Geo:
         for b in self.boxes:
             if b[0] <= p[0] <= b[2] and b[1] <= p[1] <= b[3]:
                 return 0.0
+        if self.fills and self.in_fill(p):
+            return 0.0
         best = math.inf
         for pts in self.lines:
             for a, b in zip(pts, pts[1:]):
@@ -147,9 +295,12 @@ def _virtual_lines(e, depth=0, boxes=None):
     if not subs or len(subs) > MAX_VIRTUAL or depth > 3:
         return None
     out = []
+    doc = e.doc
     for v in subs:
         t = v.dxftype()
         try:
+            if doc is not None and _layer_hidden(doc, v.dxf.get("layer", "0") if v.dxf.get("layer", "0") != "0" else e.dxf.get("layer", "0")):
+                continue                                    # kapalı/dondurulmuş katmandaki blok içi nesne seçilmez
             if t in CURVES:
                 p = ezpath.make_path(v)
                 vs = list(p.control_vertices())
@@ -159,7 +310,7 @@ def _virtual_lines(e, depth=0, boxes=None):
                 pts = [(q.x, q.y) for q in p.flattening(max(diag * 0.002, 1e-9))]
                 if len(pts) >= 2:
                     out.append(pts)
-            elif t in ("INSERT", "DIMENSION"):
+            elif t in ("INSERT", "DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"):
                 sub = _virtual_lines(v, depth + 1, boxes)
                 if sub is None:
                     return None
@@ -179,7 +330,7 @@ def _virtual_lines(e, depth=0, boxes=None):
 
 def _entity_lines(e, boxes):
     t = e.dxftype()
-    if t in ("INSERT", "DIMENSION"):
+    if t in ("INSERT", "DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"):
         return _virtual_lines(e, 0, boxes)
     if t == "HATCH":
         try:
@@ -200,6 +351,65 @@ def _entity_lines(e, boxes):
             except Exception:
                 return None
     return out or None
+
+
+def _text_angle(e):
+    """Metnin dönüklüğü (derece); yok/0 ise None. Hizalı/sığdır TEXT için None (kutu ezdxf'ten)."""
+    try:
+        t = e.dxftype()
+        if t == "TEXT" or t == "ATTRIB" or t == "ATTDEF":
+            if e.dxf.get("halign", 0) in (3, 5):
+                return None
+            a = e.dxf.get("rotation", 0) or 0
+        elif t == "MTEXT":
+            if e.dxf.hasattr("text_direction"):
+                v = e.dxf.text_direction
+                a = math.degrees(math.atan2(v.y, v.x))
+            else:
+                a = e.dxf.get("rotation", 0) or 0
+        else:
+            return None
+        return a if abs(a % 360) > 1e-6 and abs((a % 360) - 360) > 1e-6 else None
+    except Exception:
+        return None
+
+
+def oriented_text_box(e):
+    """Döndürülmüş metnin yazıyla dönen kutusu: dört köşe (kapalı çokgen) ya da None."""
+    a = _text_angle(e)
+    if a is None:
+        return None
+    try:
+        c = e.copy()
+        t = e.dxftype()
+        if t == "MTEXT":
+            if c.dxf.hasattr("text_direction"):
+                c.dxf.discard("text_direction")
+            c.dxf.rotation = 0
+            o = e.dxf.insert
+        else:
+            c.dxf.rotation = 0
+            o = e.dxf.align_point if (e.dxf.get("halign", 0) or e.dxf.get("valign", 0)) and e.dxf.hasattr("align_point") else e.dxf.insert
+        tb = _text_box(c)
+        if not tb:
+            return None
+        ca, sa = math.cos(math.radians(a)), math.sin(math.radians(a))
+        x0, y0, x1, y1 = tb
+        pts = []
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            dx, dy = x - o.x, y - o.y
+            pts.append((o.x + dx * ca - dy * sa, o.y + dx * sa + dy * ca))
+        return pts + [pts[0]]
+    except Exception:
+        return None
+
+
+def _layer_hidden(doc, name):
+    try:
+        ly = doc.layers.get(name)
+        return not ly.is_on() or ly.is_frozen()
+    except Exception:
+        return False
 
 
 def compute_geo(e):
@@ -225,18 +435,48 @@ def compute_geo(e):
             if len(pts) >= 2:
                 xs, ys = [q[0] for q in pts], [q[1] for q in pts]
                 return Geo((min(xs), min(ys), max(xs), max(ys)), [pts], False)
-        ext = ezbbox.extents([e], fast=True)
-        if ext.has_data:
-            x0, y0, x1, y1 = ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y
+        if e.dxftype() in ("SOLID", "TRACE"):
+            vs = [e.dxf.get(k) for k in ("vtx0", "vtx1", "vtx3", "vtx2")]        # DXF'te 3. ve 4. köşe yer değiştirmiş
+            poly = [(v.x, v.y) for v in vs if v is not None]
+            if len(poly) >= 3:
+                xs, ys = [q[0] for q in poly], [q[1] for q in poly]
+                return Geo((min(xs), min(ys), max(xs), max(ys)), [poly + [poly[0]]], False, True, (), None, [poly])
+        if e.dxftype() == "MTEXT" and not ezbbox.extents([e], fast=True).has_data:     # boş MTEXT: yazı yüksekliği kadar çerçeve
+            try:
+                o, h = e.dxf.insert, float(e.dxf.get("char_height", 1) or 1)
+                w = float(e.dxf.get("width", 0) or h)
+                fr = (o.x, o.y - h, o.x + w, o.y)
+                return Geo(fr, [[(fr[0], fr[1]), (fr[2], fr[1]), (fr[2], fr[3]), (fr[0], fr[3]), (fr[0], fr[1])]], True)
+            except Exception:
+                return None
+        ib = insert_bbox(e) if e.dxftype() == "INSERT" else None
+        if ib == ():
+            return None
+        if ib:
+            x0, y0, x1, y1 = ib
+            ext = None
+        else:
+            ext = ezbbox.extents([e], fast=True)
+        if ib or ext.has_data:
+            if not ib:
+                x0, y0, x1, y1 = ext.extmin.x, ext.extmin.y, ext.extmax.x, ext.extmax.y
             t = e.dxftype()
             outline = [[(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]]
             if t in TEXTLIKE:                                # metin: kutusunun içi tıklanabilir (MTEXT'te yazı genişliğiyle)
+                ob = oriented_text_box(e)
+                if ob:                                       # döndürülmüş yazı: kutu yazıyla döner, içi dolu çokgen
+                    xs, ys = [q[0] for q in ob], [q[1] for q in ob]
+                    return Geo((min(xs), min(ys), max(xs), max(ys)), [ob], True, False, (), None, [ob[:-1]])
                 tb = _text_box(e) or (x0, y0, x1, y1)
                 return Geo(tb, [[(tb[0], tb[1]), (tb[2], tb[1]), (tb[2], tb[3]), (tb[0], tb[3]), (tb[0], tb[1])]], True)
             def load():                                      # gerçek çizgiler ilk kullanımda; yoksa yalnız kutu kenarı
                 bx = []
                 ln = _entity_lines(e, bx)
-                return (outline, []) if ln is None else (ln, bx)
+                if ln is None:
+                    return (outline, [])
+                if t == "HATCH" and e.dxf.get("solid_fill", 0):        # düz dolgu: içi de tıklanabilir
+                    return (ln, bx, [pl[:-1] if len(pl) > 2 and pl[0] == pl[-1] else pl for pl in ln if len(pl) >= 3])
+                return (ln, bx)
             return Geo((x0, y0, x1, y1), outline, True, False, (), load)
     except Exception:
         pass
@@ -284,6 +524,8 @@ class SpatialIndex:
         self.built = False
 
     def build(self, entities):
+        self.geo, self.cells, self.big, self.infinite, self.cell_of = {}, defaultdict(set), set(), {}, {}      # yeniden kurulumda eskiyi at
+        _BLOCK_HULL.clear()                                                                                  # blok tanımları değişmiş olabilir
         items, inf = [], []
         for e in entities:
             g = compute_geo(e)

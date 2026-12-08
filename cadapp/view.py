@@ -10,7 +10,7 @@ import time
 
 from PySide6.QtCore import QRectF, QSettings, Qt, QTimer, Signal
 from PySide6.QtCore import QPointF
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
+from PySide6.QtGui import QColor, QCursor, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform
 from PySide6.QtWidgets import QGraphicsPathItem, QGraphicsScene, QGraphicsView
 
 from .grips import GripTool
@@ -321,6 +321,20 @@ class CadView(QGraphicsView):
         self.invalidate()
 
     # ---- düzen (paper space) ----
+    def regen(self):
+        """Etkin görünümü (model ya da düzen) baştan çizer; yakınlaştırma ve konum korunur."""
+        if self.doc is None:
+            return
+        if self.layout_name is None:
+            self.render_doc(self.doc)
+            return
+        xf = QTransform(self.transform())
+        center = self.mapToScene(self.viewport().rect().center())
+        self._build_layout()
+        self.setScene(self._layout_scene)
+        self.setTransform(xf)
+        self.centerOn(center)
+
     def show_layout(self, name):
         """name=None: model; aksi halde düzen görünümü (yalnız izleme + yazdırma)."""
         if name == self.layout_name:
@@ -498,11 +512,17 @@ class CadView(QGraphicsView):
             p.setPen(QPen(QColor("#ffffff"), 1))
             p.setBrush(QColor("#f44336"))
             self._box(p, c, self.grip_px)
+        if ed.sel_mode is not None and ed.sel_mode["pts"]:
+            p.setPen(QPen(QColor("#ff7043"), 1.4, Qt.DashLine))
+            pts = ed.sel_mode["pts"] + [ed.cursor]
+            if ed.sel_mode["mode"] != "F":
+                pts = pts + [pts[0]]
+            p.drawPolyline(self._poly(pts))
         # araç ön izlemesi
         if ed.tool is not None:
             pen = QPen(QColor("#ffd54f"), 1.4, Qt.DashLine)
             p.setPen(pen)
-            for pts in ed.tool.preview(ed.cursor):
+            for pts in ed.tool_preview(ed.cursor):
                 p.drawPolyline(self._poly(pts))
             for o, _u in ed.acq_ext:                       # edinilen uç noktalar: küçük artı
                 c = xf.map(QPointF(*o))
@@ -554,6 +574,11 @@ class CadView(QGraphicsView):
         elif k == Qt.Key_Escape:
             ed.cancel()
             self._band = self._corner = None
+        elif k == Qt.Key_Space and (e.modifiers() & Qt.ShiftModifier) and ed.sel_mode is None:       # Shift+Boşluk: imleç altındaki nesneler arasında döngü
+            pt = self._world(self.mapFromGlobal(QCursor.pos()))
+            hit = ed.cycle_pick(pt, self.pick_px / abs(self.transform().m11()))
+            if hit is not None:
+                ed.set_selection([hit], add=False)
         elif k == Qt.Key_Delete and ed.tool is None:
             ed.erase(list(ed.selection))
         elif k in (Qt.Key_Return, Qt.Key_Enter) or (k == Qt.Key_Space and not e.modifiers()
@@ -562,9 +587,11 @@ class CadView(QGraphicsView):
         elif k == Qt.Key_F3:
             ed.osnap = not ed.osnap
             ed.message.emit(f"Nesne yakalama: {'AÇIK' if ed.osnap else 'KAPALI'}")
+            ed.modesChanged.emit()
         elif k == Qt.Key_F8:
             ed.ortho = not ed.ortho
             ed.message.emit(f"Ortho: {'AÇIK' if ed.ortho else 'KAPALI'}")
+            ed.modesChanged.emit()
         elif e.text() and e.text().isprintable() and not (e.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
             self.typed.emit(e.text())
         else:
@@ -678,6 +705,8 @@ class CadView(QGraphicsView):
             self._corner = self._band = None        # sağ tık: başlamış pencere seçimini iptal et
         elif e.button() == Qt.RightButton and ed:
             ed.handle_text("")        # komut aktifse Enter; değilse son komutu tekrarla
+        elif e.button() == Qt.LeftButton and ed and ed.sel_mode is not None:       # çit / çokgen noktası
+            ed.sel_mode_point(self._world(e.position()))
         elif e.button() == Qt.LeftButton and ed and self._corner is not None:      # ikinci köşe: pencereyi tamamla
             a, b = self._corner, e.position()
             self._corner, self._band = None, None
@@ -691,7 +720,7 @@ class CadView(QGraphicsView):
                 ed.start_grip(grip)                 # tutamağı sıcak yap; sürükleyip bırak ya da tekrar tıkla
                 self._grip_press = e.position()
             elif ed.tool is not None and not ed.tool.selecting:
-                ed.tool.on_point(self._snapped(e.position()))
+                ed.point_input(self._snapped(e.position()))
                 ed.snap_override = None
                 ed.clear_acquired()
             else:
@@ -773,7 +802,8 @@ class CadView(QGraphicsView):
                 ed.set_selection(ed.select_window(rect, crossing=b.x() < a.x()), add=add)
             else:
                 pt = self._world(e.position())
-                hit = ed.pick(pt, self.pick_px / abs(self.transform().m11()))
+                tol = self.pick_px / abs(self.transform().m11())
+                hit = ed.cycle_pick(pt, tol) if (e.modifiers() & Qt.AltModifier) else ed.pick(pt, tol)
                 if hit is not None:
                     ed.set_selection([hit], add=add)
                 else:

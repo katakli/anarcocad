@@ -215,6 +215,8 @@ def retarget(d, pts=None, circle=None):
         o.user_location_override(Vec3(tm[0] + shift[0], tm[1] + shift[1], 0))
     o.render()
     n.virtual_block_content = None
+    from .dimbreak import reapply
+    reapply(n, d)
     return n
 
 

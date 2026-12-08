@@ -61,7 +61,10 @@ class Tool:
             pass
         p = self.ed.parse_point(text)
         if p is not None:
-            self.on_point(p)
+            if self.ed.tool is self:
+                self.ed.point_input(p)              # ertelenmiş dik vb. editördeki ortak yoldan
+            else:
+                self.on_point(p)
         else:
             self.ed.message.emit(f"Anlaşılmadı: {text}")
 
@@ -73,6 +76,8 @@ class Tool:
 
 
 class LineTool(Tool):
+    defers_per = True               # ilk nokta 'dik' ile bir nesneye verilebilir (ertelenmiş dik)
+
     def prompt(self):
         return "ÇİZGİ  Başlangıç noktası:" if not self.pts else "ÇİZGİ  Sonraki nokta (Enter: bitir):"
 
@@ -87,6 +92,8 @@ class LineTool(Tool):
 
 
 class PolylineTool(Tool):
+    defers_per = True
+
     def prompt(self):
         return "POLİLİNE  Başlangıç noktası:" if not self.pts else "POLİLİNE  Sonraki nokta (C: kapat, Enter: bitir):"
 

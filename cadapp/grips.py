@@ -126,6 +126,8 @@ def apply_dim_grip(g, p):
             n.dxf.angle = math.degrees(math.atan2(p3[1] - p2[1], p3[0] - p2[0]))
     o.render()
     n.virtual_block_content = None                        # kopyadan gelen eski geometri, yenisinin üstüne yazılmasın
+    from .dimbreak import reapply
+    reapply(n, g.e)
     if g.kind == "dim_ext":                               # elle sürüklenen uzantı noktası nesneden kopar
         from . import assoc
         assoc.drop_slot(n, "p2" if g.idx == 0 else "p3")

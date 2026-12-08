@@ -184,8 +184,10 @@ class CadDocument:
         return len(orphans)
 
     def save_dxf(self, path):
+        from . import xref
         self.purge_dim_blocks()
-        self.doc.saveas(str(path))
+        with xref.stripped(self.doc):                # xref bloklarında yalnız yol saklanır
+            self.doc.saveas(str(path))
         self.path, self.modified = Path(path), False
 
     def prepare_dwg(self, tick=None):
@@ -196,7 +198,9 @@ class CadDocument:
             dxf = Path(tmp) / (self.path.stem if self.path else "cizim")
             dxf = dxf.with_suffix(".dxf")
             self.purge_dim_blocks()
-            self.doc.saveas(str(dxf))
+            from . import xref
+            with xref.stripped(self.doc):
+                self.doc.saveas(str(dxf))
             dwg, problems = oda.write_dwg_checked(dxf, tmp, tick)
             return tmp, dwg, problems
         except Exception:
