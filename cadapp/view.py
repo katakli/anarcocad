@@ -27,6 +27,7 @@ LAG = bool(os.environ.get("CAD_LAG"))   # CAD_LAG=1: kaydırma sırasında olay 
 BG = "#1b1d23"
 SETTLE_MS = 150
 LW_SCREEN_SCALE = 1.4      # çizgi kalınlığı gösteriminde: 0.25 mm ≈ 1 piksel
+MID_DBL_TRAVEL = 6                  # px; orta tuş çift tıkında bundan az yol: sığdır
 PAN_DEBOUNCE_MS = int(os.environ.get("CAD_PAN_DEBOUNCE", 80))   # ms; tuşun basılıyken kısa süre 'bırakılıp' yeniden basılması (kontak sıçraması) kaydırmayı kesmesin
 
 
@@ -345,6 +346,9 @@ class CadView(QGraphicsView):
         self._debounce.setSingleShot(True)
         self._debounce.timeout.connect(self._finish_pan)
         self._release_t = 0.0
+        self._mid_travel = 0.0              # orta tuşla basılıyken alınan yol (çift tık mı, kaydırma mı)
+        self.setAcceptDrops(False)          # sürüklenen dosyalar ana pencereye gitsin (orada açılır)
+        self.viewport().setAcceptDrops(False)
         self._pan_mode = False              # Pan aracı: sol tuşla sürükleyerek kaydır
         self._mouse = None                  # fare konumu (görünüm koordinatı) ya da None
         try:
@@ -861,6 +865,16 @@ class CadView(QGraphicsView):
         super().leaveEvent(e)
 
     def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.MiddleButton:
+            # orta tuşa çift tık: sığdır. Kaydırırken tuşun kontak sıçraması da çift tık gibi gelebilir:
+            # fare yol aldıysa bu bir kaydırmanın devamıdır, sığdırma yapılmaz.
+            if self._mid_travel <= MID_DBL_TRAVEL:
+                self._debounce.stop()
+                self._finish_pan()
+                self.fit()
+            else:
+                self.mousePressEvent(e)
+            return
         ed = self.editor
         if e.button() == Qt.LeftButton and ed and ed.tool is None:
             p = self._world(e.position())
@@ -891,6 +905,7 @@ class CadView(QGraphicsView):
             return
         if e.button() == Qt.MiddleButton:
             self._pan = e.position()
+            self._mid_travel = 0.0
             self.setCursor(Qt.ClosedHandCursor)
             self._lag, self._lag_paint = [0, 0, 0.0, 0.0, 0.0], 0.0
         elif e.button() == Qt.RightButton and self._pan_mode:
@@ -970,6 +985,7 @@ class CadView(QGraphicsView):
         if self._pan is not None:
             d = e.position() - self._pan
             self._pan = e.position()
+            self._mid_travel += d.manhattanLength()
             t = self.transform()
             self.translate(d.x() / t.m11(), d.y() / t.m22())
             self._defer_redraw()

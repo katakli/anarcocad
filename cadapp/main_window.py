@@ -119,6 +119,7 @@ class MainWindow(QMainWindow):
         self.statusBar().addPermanentWidget(self.oda_label)
         self.layers.layerToggled.connect(self._layer_toggled)
         self._menus()
+        self.setAcceptDrops(True)                # dosya sürükle-bırak: açar
         self.statusBar().addPermanentWidget(self.feedback_btn)      # en sağda
         self._toolbar()
         self._snap_statusbar()
@@ -1073,6 +1074,35 @@ class MainWindow(QMainWindow):
         paths, _ = QFileDialog.getOpenFileNames(self, "Çizim aç", "", OPEN_FILTER)
         for path in paths:
             self.open_path(path)
+
+    # ---- sürükle-bırak ----
+    @staticmethod
+    def _dropped(e):
+        """Bırakılan yerel .dwg/.dxf dosyaları."""
+        md = e.mimeData()
+        if not md.hasUrls():
+            return []
+        return [u.toLocalFile() for u in md.urls()
+                if u.isLocalFile() and u.toLocalFile().lower().endswith((".dwg", ".dxf"))]
+
+    def dragEnterEvent(self, e):
+        if self._dropped(e):
+            e.acceptProposedAction()
+        else:
+            e.ignore()
+
+    def dragMoveEvent(self, e):
+        self.dragEnterEvent(e)
+
+    def dropEvent(self, e):
+        paths = self._dropped(e)
+        if not paths:
+            e.ignore()
+            return
+        e.acceptProposedAction()
+        self.activateWindow()
+        # dosya yöneticisi bırakmanın bitmesini beklemesin: açmayı olaydan sonra yap
+        QTimer.singleShot(0, lambda: [self.open_path(p) for p in paths])
 
     def _fill_recent(self):
         self.recent_menu.clear()
