@@ -14,7 +14,7 @@ from ezdxf import recover
 from . import oda
 
 
-CACHE_FORMAT = 3                  # önbellek yapısı değişince artırılır
+CACHE_FORMAT = 4                  # önbellek yapısı değişince artırılır (4: ezdxf sık desen tarama düzeltmesi, eski .rnd hatalı)
 CACHE_MIN_SECONDS = 2.5           # bundan hızlı açılan dosyalar önbelleğe alınmaz
 CACHE_KEEP = 8                    # en son kullanılan kaç önbellek dosyası saklanır
 

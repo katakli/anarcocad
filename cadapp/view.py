@@ -4,6 +4,7 @@ Sahne (yüz binlerce öğe olabilir) yalnızca gerektiğinde bir QPixmap'e çizi
 Kaydırma/yakınlaştırma sırasında bu hazır görüntü kaydırılıp ölçeklenir; hareket
 durunca (SETTLE_MS) sahne bir kez yeniden çizilir. Fare ön izlemeleri de bu
 görüntünün üstüne `paint_overlay` ile ucuza çizilir."""
+import copy
 import math
 import os
 import time
@@ -19,7 +20,7 @@ from ezdxf.addons.drawing import Frontend, RenderContext
 from ezdxf import bbox
 from ezdxf.addons.drawing.config import BackgroundPolicy, Configuration
 from ezdxf.addons.drawing.pyqt import CorrespondingDXFEntity, CorrespondingDXFParentStack, PyQtBackend, PyQtPlaybackBackend
-from ezdxf.addons.drawing.recorder import Recorder
+from ezdxf.addons.drawing.recorder import FilledPathsRecord, PathRecord, PointsRecord, Recorder, SolidLinesRecord
 from ezdxf.tools.text_layout import LayoutError
 
 LAG = bool(os.environ.get("CAD_LAG"))   # CAD_LAG=1: kaydırma sırasında olay aralıklarını ve işleme sürelerini ölç
@@ -59,7 +60,72 @@ class CadPlayBackend(PyQtPlaybackBackend):
         ent = self._db.get(entity_handle)
         item.setData(KEY_ROLE, id(ent) if ent is not None else None)
 
-    draw_solid_lines = _batched_lines
+    # Toplama: aynı nesneye ait, aynı kalem özellikli ardışık çizgi/yollar tek QGraphicsPathItem olur
+    # (blok içindeki binlerce çizgi için binlerce öğe yerine birkaç öğe). Sıra korunur: başka türden bir
+    # çizim gelince birikmiş yol önce eklenir. BATCH_MAX: bir öğe çok büyümesin (yakınlaştırınca boyama ucuz kalsın).
+    BATCH_MAX = 4000
+
+    _pend = None            # (özellikler, QPainterPath, parça sayısı)
+
+    def _flush(self):
+        pend, self._pend = self._pend, None
+        if pend is not None:
+            item = QGraphicsPathItem(pend[1])
+            item.setPen(self._get_pen(pend[0]))
+            item.setBrush(self._no_fill)
+            self._add_item(item, pend[0].handle)
+
+    def _target(self, properties):
+        pend = self._pend
+        if pend is None or pend[0] != properties or pend[2] >= self.BATCH_MAX:
+            self._flush()
+            pend = self._pend = [properties, QPainterPath(), 0]
+        pend[2] += 1
+        return pend[1]
+
+    def draw_line(self, start, end, properties):
+        if start.isclose(end):
+            self._flush()
+            return super().draw_line(start, end, properties)
+        path = self._target(properties)
+        path.moveTo(start.x, start.y)
+        path.lineTo(end.x, end.y)
+
+    def draw_solid_lines(self, lines, properties):
+        path = None
+        for s, e in lines:
+            if s.isclose(e):
+                continue
+            if path is None:
+                path = self._target(properties)
+            path.moveTo(s.x, s.y)
+            path.lineTo(e.x, e.y)
+
+    def draw_path(self, path, properties):
+        if len(path) == 0:
+            return
+        from ezdxf.npshapes import to_qpainter_path
+        self._target(properties).addPath(to_qpainter_path([path]))
+
+    def draw_point(self, pos, properties):
+        self._flush()
+        super().draw_point(pos, properties)
+
+    def draw_filled_paths(self, paths, properties):
+        self._flush()
+        super().draw_filled_paths(paths, properties)
+
+    def draw_filled_polygon(self, points, properties):
+        self._flush()
+        super().draw_filled_polygon(points, properties)
+
+    def draw_image(self, image_data, properties):
+        self._flush()
+        super().draw_image(image_data, properties)
+
+    def finalize(self):
+        self._flush()
+        super().finalize()
 
 
 class CadBackend(PyQtBackend):
@@ -73,14 +139,138 @@ class CadBackend(PyQtBackend):
     draw_solid_lines = _batched_lines
 
 
+INSTANCING = not os.environ.get("CAD_NO_INSTANCING")     # CAD_NO_INSTANCING=1: blok örneklemeyi kapat (karşılaştırma için)
+
+
+def _clone_record(r):
+    """Kayıt (DataRecord) kopyası: deepcopy'den çok daha hızlı; geometri dizileri kopyalanır."""
+    if isinstance(r, PointsRecord):
+        c = PointsRecord(r.points.clone())
+    elif isinstance(r, SolidLinesRecord):
+        c = SolidLinesRecord(r.lines.clone())
+    elif isinstance(r, PathRecord):
+        c = PathRecord(r.path.clone())
+    elif isinstance(r, FilledPathsRecord):
+        c = FilledPathsRecord([p.clone() for p in r.paths])
+    else:
+        return copy.deepcopy(r)
+    c.property_hash = r.property_hash
+    return c
+
+
+def _insert_key(insert, props):
+    """Aynı çizimi veren kopyaların anahtarı: blok adı, ölçek/yansıma, doğrultu ve kopyanın içeriğe geçen
+    özellikleri (0 katmanı, BYBLOCK renk/çizgi tipi/kalınlık bunlardan gelir). Yalnız konum ve dönüş farklı olabilir."""
+    d = insert.dxf
+    ex = d.get("extrusion", (0, 0, 1))
+    return (d.name, round(d.get("xscale", 1), 9), round(d.get("yscale", 1), 9), round(d.get("zscale", 1), 9),
+            tuple(round(v, 9) for v in ex), props.color, props.pen, props.layer, props.linetype_name,
+            tuple(props.linetype_pattern or ()), props.linetype_scale, props.lineweight)          # saydamlık rengin içinde (#RRGGBBAA)
+
+
 class CadFrontend(Frontend):
-    """Genişliği 0 olan (sınırsız genişlikli) biçimli MTEXT'leri atlamak yerine düz metin olarak çizer."""
+    """Genişliği 0 olan (sınırsız genişlikli) biçimli MTEXT'leri atlamak yerine düz metin olarak çizer.
+
+    Blok örnekleme: kayıt (Recorder) arka ucunda, bir bloğun (iç içe olanlar dahil) ilk kopyası normal çizilir ve
+    kaydı saklanır; aynı anahtarlı sonraki kopyalar ezdxf'e yeniden çizdirilmez, kayıt kopyalanıp
+    yalnız konum/dönüş farkı kadar taşınır (bkz. _insert_key). Kırpılmış (XCLIP) ve MINSERT kopyalar normal çizilir.
+    """
+
+    def __init__(self, ctx, out, config=None, *a, **kw):
+        if config is None:
+            super().__init__(ctx, out, *a, **kw)
+        else:
+            super().__init__(ctx, out, config, *a, **kw)
+        self._rec = out if INSTANCING and isinstance(out, Recorder) else None
+        self._inst = {}                 # anahtar -> (ilk kopyanın matrisinin tersi, kayıtlar)
+        self.inst_stats = [0, 0]        # [ezdxf ile çizilen, kayıttan kopyalanan]
+
+    def draw_composite_entity(self, entity, properties):
+        rec = self._rec
+        if rec is None or entity.dxftype() != "INSERT" or entity.mcount > 1 or self.pipeline.clipping_portal.is_active:
+            return super().draw_composite_entity(entity, properties)          # kırpılmış bir bloğun içindeyken de normal
+        try:
+            from ezdxf import xclip
+            clip = xclip.XClip(entity)
+            if clip.has_clipping_path and clip.is_clipping_enabled:
+                return super().draw_composite_entity(entity, properties)
+            m = entity.matrix44()
+            key = _insert_key(entity, properties)      # ölçeğin işareti anahtarda: yansıtılmış kopya yalnız yansıtılmıştan türer
+        except Exception:
+            return super().draw_composite_entity(entity, properties)
+        # iç içe (sanal) kopyalarda da çalışır: kayıtlar en üstteki nesnenin tutamacını taşır
+        handle = getattr(self.pipeline, "_current_entity_handle", None) or entity.dxf.handle
+        self.ctx.push_state(properties)
+        try:
+            hit = self._inst.get(key)
+            if hit is not None:
+                inv, recs = hit
+                t = inv @ m                     # ilk kopyanın dünyasından bu kopyanın dünyasına
+                out = rec.records
+                for r in recs:
+                    c = _clone_record(r)
+                    c.handle = handle
+                    c.transform_inplace(t)
+                    out.append(c)
+                self.inst_stats[1] += 1
+            else:
+                start = len(rec.records)
+                self.draw_entities(entity.virtual_entities(skipped_entity_callback=self.skip_entity))
+                recs = rec.records[start:]
+                if recs:
+                    inv = m.copy()
+                    inv.inverse()
+                    self._inst[key] = (inv, [_clone_record(r) for r in recs])
+                self.inst_stats[0] += 1
+            self.draw_entities(entity.attribs)          # nitelikler blok dışında durur: her kopyada ayrı çizilir
+        finally:
+            self.ctx.pop_state()
+
+    def draw_hatch_entity(self, entity, properties, *, loops=None):
+        """ezdxf hatası düzeltmesi: desen çok sık olup düz dolguya düşülünce ezdxf, desen için hesapladığı
+        OCS sınırlarını WCS'ye çevirmeden dolduruyor; doğrultusu (0,0,-1) olan (yansıtılmış bloktaki) tarama
+        eksi x'e düşüyordu. Burada sık desen yakalanır ve dolgu, sınırları WCS'de hesaplayan düz dolgu yolundan çizilir."""
+        from ezdxf.addons.drawing.config import HatchPolicy
+        from ezdxf.addons.drawing.properties import Filling
+        from ezdxf.render import hatching
+        f = properties.filling
+        if (loops is None and entity.dxftype() == "HATCH" and f is not None and f.type == Filling.PATTERN
+                and self.config.hatch_policy == HatchPolicy.NORMAL):
+            lp = hatching.hatch_boundary_paths(entity, filter_text_boxes=True)
+            try:
+                self.draw_hatch_pattern(entity, lp, properties)
+                return
+            except hatching.DenseHatchingLinesError:
+                properties.filling = Filling()          # düz dolgu: sınırlar WCS'de yeniden hesaplanır
+        return super().draw_hatch_entity(entity, properties, loops=loops)
 
     def draw_complex_mtext(self, mtext, properties):
         try:
             super().draw_complex_mtext(mtext, properties)
         except LayoutError:
             self.draw_simple_mtext(mtext, properties)
+
+
+def draw_to_scene(scene, doc, cfg, layout=None, entities=None, filter_func=None):
+    """Çizimi sahneye örneklemeli (kayıt + toplayan oynatıcı) çizer; kaydı (Player) döndürür, başka sahnelere de
+    oynatılabilir. layout: çizilecek düzen (varsayılan model); entities: yalnız bu nesneler."""
+    rec = Recorder()
+    fe = CadFrontend(RenderContext(doc), rec, cfg)
+    if entities is not None:
+        fe.draw_entities(entities)
+    else:
+        fe.draw_layout(layout if layout is not None else doc.modelspace(), filter_func=filter_func)
+    player = rec.player()
+    replay_to_scene(scene, doc, player, keep_bg=entities is not None)
+    return player
+
+
+def replay_to_scene(scene, doc, player, keep_bg=False):
+    """Kaydı sahneye oynatır. keep_bg: sahnenin zemin rengine dokunma (draw_entities zemini kaydetmez)."""
+    bg = scene.backgroundBrush()
+    player.replay(CadPlayBackend(scene, doc))
+    if keep_bg:
+        scene.setBackgroundBrush(bg)
 
 
 def extent_diag(doc):
@@ -376,7 +566,7 @@ class CadView(QGraphicsView):
         sc = QGraphicsScene(self)
         sc.setBackgroundBrush(QColor(self.bg))
         cfg = self._config.with_changes(background_policy=BackgroundPolicy.WHITE, min_hatch_line_distance=1e-3, hatching_timeout=2.0)
-        CadFrontend(RenderContext(self.doc), CadBackend(sc), cfg).draw_layout(lo)
+        draw_to_scene(sc, self.doc, cfg, layout=lo)
         sc.setBackgroundBrush(QColor(self.bg))
         x0, y0, x1, y1 = paper_info(lo)["win"]
         sheet = sc.addRect(QRectF(x0, y0, x1 - x0, y1 - y0), QPen(QColor("#555"), 0), QColor("white"))
@@ -385,9 +575,15 @@ class CadView(QGraphicsView):
         mcfg = cfg.with_changes(min_hatch_line_distance=max(extent_diag(self.doc) / self.hatch_div, 1e-4))
         from .layouts import psltscale
 
+        players = {}                       # aynı ölçekli pencereler model çizimini paylaşır (PSLTSCALE ölçeğe bağlı)
+
         def fill(tmp, k):
+            key = round(k, 12)
+            if key in players:
+                replay_to_scene(tmp, self.doc, players[key])
+                return
             with psltscale(self.doc, k):
-                CadFrontend(RenderContext(self.doc), CadBackend(tmp), mcfg).draw_layout(self.doc.modelspace(), filter_func=_no_infinite)
+                players[key] = draw_to_scene(tmp, self.doc, mcfg, filter_func=_no_infinite)
         attach_viewports(sc, lo, fill)
         sc.setSceneRect(sc.itemsBoundingRect().adjusted(-1e5, -1e5, 1e5, 1e5))
         self._layout_scene = sc

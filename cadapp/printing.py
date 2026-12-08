@@ -85,24 +85,29 @@ class PrintScene:
     """Baskı için ayrı sahne: beyaz zemin, siyah-beyaz ya da renk; kalem kalınlıkları kâğıt ölçüsünde yeniden ayarlanabilir."""
 
     def __init__(self, doc, ents, mono, layout=None):
-        from .view import CadBackend, CadFrontend       # döngüsel içe aktarmayı önlemek için geç
+        from .view import draw_to_scene, replay_to_scene       # döngüsel içe aktarmayı önlemek için geç
         self.scene = QGraphicsScene()
         cfg = Configuration(background_policy=BackgroundPolicy.WHITE,
                             color_policy=ColorPolicy.BLACK if mono else ColorPolicy.COLOR,
                             min_hatch_line_distance=1e-6, hatching_timeout=5.0)
-        fe = CadFrontend(RenderContext(doc), CadBackend(self.scene), cfg)
+        # örneklemeli çizim (blok kopyaları bir kez hesaplanır) + toplayan oynatıcı; bkz. view.draw_to_scene
         if layout is not None:
-            fe.draw_layout(layout)
+            draw_to_scene(self.scene, doc, cfg, layout=layout)
             from .layouts import attach_viewports, psltscale
+            players = {}                   # aynı ölçekli pencereler model çizimini paylaşır
 
             def fill(tmp, k):
+                key = round(k, 12)
+                if key in players:
+                    replay_to_scene(tmp, doc, players[key])
+                    return
                 with psltscale(doc, k):
-                    CadFrontend(RenderContext(doc), CadBackend(tmp), cfg).draw_layout(doc.modelspace())
+                    players[key] = draw_to_scene(tmp, doc, cfg)
             attach_viewports(self.scene, layout, fill)
         elif ents is not None:
-            fe.draw_entities(ents)
+            draw_to_scene(self.scene, doc, cfg, entities=ents)
         else:
-            fe.draw_layout(doc.modelspace())
+            draw_to_scene(self.scene, doc, cfg)
         self.items = []
         for it in self.scene.items():
             if hasattr(it, "pen"):
